@@ -28,7 +28,6 @@ export interface TypingGameState {
   artistName: string;
   albumArtUrl: string;
   spotifyUri: string;
-  previewAudioUrl: string;
   durationMs: number;
   playbackTimeMs: number;
 
@@ -65,7 +64,6 @@ export interface TypingGameState {
     artistName: string;
     albumArtUrl?: string;
     spotifyUri?: string;
-    previewAudioUrl?: string;
     durationMs: number;
     stanzas: LyricStanza[];
   }) => void;
@@ -136,7 +134,6 @@ export const useTypingStore = create<TypingGameState>((set, get) => ({
   artistName: "",
   albumArtUrl: "",
   spotifyUri: "",
-  previewAudioUrl: "",
   durationMs: 180000,
   playbackTimeMs: 0,
 
@@ -168,7 +165,6 @@ export const useTypingStore = create<TypingGameState>((set, get) => ({
     artistName,
     albumArtUrl = "",
     spotifyUri = "",
-    previewAudioUrl = "",
     durationMs,
     stanzas,
   }) => {
@@ -179,7 +175,6 @@ export const useTypingStore = create<TypingGameState>((set, get) => ({
       artistName,
       albumArtUrl,
       spotifyUri,
-      previewAudioUrl,
       durationMs,
       playbackTimeMs: 0,
       stanzas,

@@ -131,6 +131,42 @@ describe("MultiplayerRoomManager (Supabase Realtime)", () => {
     expect(mockState.client.removeChannel).toHaveBeenCalledWith(mockState.channel);
   });
 
+  it("propagates spotifyState and isReady via updateLocalIdentity", async () => {
+    let latestPlayers: RoomPlayer[] = [];
+    const manager = new MultiplayerRoomManager({
+      roomCode: "READY1",
+      localPlayer: {
+        id: "guest-1",
+        name: "Sam",
+        isHost: false,
+        isReady: false,
+        spotifyState: "none",
+        progressPercent: 0,
+        wpm: 0,
+        score: 0,
+        avatarColor: "#24558a",
+      },
+      onPlayersChange: (players) => {
+        latestPlayers = players;
+      },
+      onEvent: () => {},
+    });
+
+    manager.connect();
+    mockState.emitStatus("SUBSCRIBED");
+    await Promise.resolve();
+    mockState.channel.track.mockClear();
+
+    manager.updateLocalIdentity({ spotifyState: "ready", isReady: true });
+    expect(latestPlayers[0].spotifyState).toBe("ready");
+    expect(latestPlayers[0].isReady).toBe(true);
+    expect(mockState.channel.track).toHaveBeenCalledWith(
+      expect.objectContaining({ spotifyState: "ready", isReady: true })
+    );
+
+    manager.disconnect();
+  });
+
   it("throttles rapid PROGRESS_UPDATE broadcasts while keeping immediate updates instantaneous", () => {
     const manager = new MultiplayerRoomManager({
       roomCode: "THROTTLE",

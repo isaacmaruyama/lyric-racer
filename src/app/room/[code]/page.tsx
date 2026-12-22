@@ -80,21 +80,25 @@ export default function GameRoomPage() {
   const [lyricsSourceBadge, setLyricsSourceBadge] = useState<"lrclib" | "none" | null>(null);
   const searchBoxRef = useRef<HTMLFormElement | null>(null);
 
-  // Audio playback state (Spotify SDK + HTML5 Audio stream fallback)
+  // Audio playback state (Spotify Web Playback SDK required)
   const [spotifyToken, setSpotifyToken] = useState<string | null>(null);
   const [spotifyDeviceReady, setSpotifyDeviceReady] = useState(false);
-  const [activeAudioEngine, setActiveAudioEngine] = useState<"spotify" | "html5_preview" | "idle">("idle");
-  const [spotifyStatusMsg, setSpotifyStatusMsg] = useState<string>("Ready to Play Audio");
+  const [activeAudioEngine, setActiveAudioEngine] = useState<"spotify" | "idle">("idle");
+  const [spotifyStatusMsg, setSpotifyStatusMsg] = useState<string>("Connect Spotify to play");
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [isLocalReady, setIsLocalReady] = useState(false);
+  const [matchInProgressNotice, setMatchInProgressNotice] = useState(false);
+  const [startCountdownSec, setStartCountdownSec] = useState<number | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(0.85);
 
   const roomManagerRef = useRef<MultiplayerRoomManager | null>(null);
   const spotifyControllerRef = useRef<SpotifyPlaybackController | null>(null);
-  const html5AudioRef = useRef<HTMLAudioElement | null>(null);
   const spotifyTokenRef = useRef<string | null>(null);
   const spotifyDeviceReadyRef = useRef(false);
   const isMutedRef = useRef(false);
-  const volumeRef = useRef(0.85);
+  const startTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastTickSecRef = useRef<number | null>(null);
   const selectedTrackMetaRef = useRef<{
     trackName: string;
     artistName: string;
@@ -103,6 +107,18 @@ export default function GameRoomPage() {
     spotifyUri: string;
     durationSeconds: number;
   } | null>(null);
+
+  const localSpotifyState: "none" | "connecting" | "ready" = spotifyDeviceReady
+    ? "ready"
+    : spotifyToken
+      ? "connecting"
+      : "none";
+
+  const canControlRoom = isHost || players.length <= 1;
+  const playersMissingSpotify = players.filter((p) => p.spotifyState !== "ready");
+  const guestsNotReady = players.filter((p) => !p.isHost && !p.isReady);
+  const blockedForSpotify = playersMissingSpotify.length > 0;
+  const blockedForReady = isHost && players.length >= 2 && guestsNotReady.length > 0;
 
   useEffect(() => {
     spotifyTokenRef.current = spotifyToken;
@@ -113,12 +129,15 @@ export default function GameRoomPage() {
   }, [spotifyDeviceReady]);
 
   useEffect(() => {
-    isMutedRef.current = isMuted;
-  }, [isMuted]);
+    roomManagerRef.current?.updateLocalIdentity({
+      spotifyState: localSpotifyState,
+      isReady: isLocalReady,
+    });
+  }, [localSpotifyState, isLocalReady]);
 
   useEffect(() => {
-    volumeRef.current = volume;
-  }, [volume]);
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
 
   // If a signed-in player joined via an invite link without ?name=, update their displayed name once auth loads
   useEffect(() => {
@@ -134,7 +153,6 @@ export default function GameRoomPage() {
     artistName,
     albumArtUrl,
     spotifyUri,
-    previewAudioUrl,
     durationMs,
     playbackTimeMs,
     stanzas,
@@ -151,26 +169,19 @@ export default function GameRoomPage() {
     resetGame,
   } = useTypingStore();
 
-  // Pause both Spotify and HTML5 audio
+  // Pause Spotify playback
   const pauseAllAudio = useCallback(() => {
     spotifyControllerRef.current?.pause();
-    if (html5AudioRef.current && !html5AudioRef.current.paused) {
-      html5AudioRef.current.pause();
-    }
   }, []);
 
-  // Resume active audio engine
+  // Resume Spotify playback
   const resumeActiveAudio = useCallback(async () => {
     if (activeAudioEngine === "spotify") {
       await spotifyControllerRef.current?.resume();
-    } else if (html5AudioRef.current && previewAudioUrl) {
-      html5AudioRef.current.play().catch((err) => {
-        console.warn("HTML5 audio resume blocked:", err);
-      });
     }
-  }, [activeAudioEngine, previewAudioUrl]);
+  }, [activeAudioEngine]);
 
-  // Load lyrics + preview audio stream from /api/lyrics
+  // Load synced lyrics from /api/lyrics
   const fetchAndLoadTrack = useCallback(
     async (opts: {
       trackName: string;
@@ -212,13 +223,22 @@ export default function GameRoomPage() {
             durationSeconds: data.durationSeconds || opts.durationSeconds || 200,
           };
           selectedTrackMetaRef.current = resolvedMeta;
+          if (typeof window !== "undefined") {
+            try {
+              sessionStorage.setItem(
+                `lyrquick_track_${roomCode}`,
+                JSON.stringify(resolvedMeta)
+              );
+            } catch {
+              // ignore storage quota errors
+            }
+          }
 
           loadTrack({
             trackTitle: resolvedMeta.trackName,
             artistName: resolvedMeta.artistName,
             albumArtUrl: resolvedMeta.albumArtUrl,
             spotifyUri: resolvedMeta.spotifyUri,
-            previewAudioUrl: data.previewAudioUrl || "",
             durationMs: resolvedMeta.durationSeconds * 1000,
             stanzas: data.stanzas,
           });
@@ -237,8 +257,27 @@ export default function GameRoomPage() {
         setIsLoadingLyrics(false);
       }
     },
-    [loadTrack, localPlayerId, pauseAllAudio]
+    [loadTrack, localPlayerId, pauseAllAudio, roomCode]
   );
+
+  // Restore last selected track for this room tab if the host accidentally refreshes mid-lobby
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!isHost || selectedTrackMetaRef.current) return;
+    try {
+      const saved = sessionStorage.getItem(`lyrquick_track_${roomCode}`);
+      if (!saved) return;
+      const parsed = JSON.parse(saved);
+      if (parsed?.trackName && parsed?.artistName) {
+        fetchAndLoadTrack({
+          ...parsed,
+          broadcastToPeers: false,
+        });
+      }
+    } catch {
+      // ignore invalid session cache
+    }
+  }, [isHost, roomCode, fetchAndLoadTrack]);
 
   // Close search dropdown on outside click or Escape
   useEffect(() => {
@@ -305,13 +344,32 @@ export default function GameRoomPage() {
     });
   };
 
-  // Check for Spotify access token cookie
+  // Refresh Spotify access token via our httpOnly refresh-token cookie
+  const refreshSpotifyAccessToken = useCallback(async (): Promise<string | null> => {
+    try {
+      const res = await fetch("/api/auth/spotify/refresh", { method: "POST" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data?.connected && typeof data.accessToken === "string") {
+        setSpotifyToken(data.accessToken);
+        spotifyTokenRef.current = data.accessToken;
+        return data.accessToken;
+      }
+    } catch {
+      // ignore network error during background refresh
+    }
+    return null;
+  }, []);
+
+  // Check for Spotify access token cookie (or refresh seamlessly if expired)
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const match = document.cookie.match(/(?:^|;\s*)spotify_access_token=([^;]*)/);
-    if (match && match[1]) {
-      const token = decodeURIComponent(match[1]);
+    let cancelled = false;
+
+    const connectWithToken = (token: string) => {
+      if (cancelled) return;
       setSpotifyToken(token);
+      setAudioError(null);
       setSpotifyStatusMsg("Connecting Spotify Web Player...");
       const controller = new SpotifyPlaybackController();
       spotifyControllerRef.current = controller;
@@ -319,8 +377,10 @@ export default function GameRoomPage() {
       controller.initialize(
         token,
         () => {
+          if (cancelled) return;
           setSpotifyDeviceReady(true);
-          setSpotifyStatusMsg("Spotify Premium Web Player Ready");
+          setAudioError(null);
+          setSpotifyStatusMsg("Spotify ready");
         },
         (positionMs, paused) => {
           if (!paused && useTypingStore.getState().phase === "playing_audio") {
@@ -334,15 +394,122 @@ export default function GameRoomPage() {
           }
         },
         (errMsg) => {
-          setSpotifyStatusMsg(`${errMsg} — Using Audio Preview Stream`);
-        }
+          if (cancelled) return;
+          setAudioError(errMsg);
+          setSpotifyStatusMsg(errMsg);
+        },
+        refreshSpotifyAccessToken
       );
+    };
+
+    const match = document.cookie.match(/(?:^|;\s*)spotify_access_token=([^;]*)/);
+    if (match && match[1]) {
+      connectWithToken(decodeURIComponent(match[1]));
+    } else {
+      // Attempt silent refresh in case only the 1-hour access token expired
+      refreshSpotifyAccessToken().then((freshToken) => {
+        if (freshToken) {
+          connectWithToken(freshToken);
+        }
+      });
     }
 
     return () => {
+      cancelled = true;
       spotifyControllerRef.current?.disconnect();
     };
-  }, [setPlaybackTimeMs, pauseAllAudio, isHost, localPlayerId]);
+  }, [setPlaybackTimeMs, pauseAllAudio, refreshSpotifyAccessToken]);
+
+  // Helper: kick off synchronized song start at a shared wall-clock timestamp
+  const scheduleSynchronizedStart = useCallback(
+    (startAtMs: number) => {
+      if (startTimerRef.current) {
+        clearInterval(startTimerRef.current);
+        startTimerRef.current = null;
+      }
+
+      const st = useTypingStore.getState();
+      if (st.stanzas.length === 0) return;
+
+      setMatchInProgressNotice(false);
+      setAudioError(null);
+      pauseAllAudio();
+      roomManagerRef.current?.resetAllScoresAndProgress();
+
+      const beginPlaybackNow = async () => {
+        setStartCountdownSec(null);
+        lastTickSecRef.current = null;
+
+        const current = useTypingStore.getState();
+        startMatch();
+
+        if (!spotifyControllerRef.current || !spotifyDeviceReadyRef.current) {
+          const msg = "Connect Spotify Premium to play audio.";
+          setAudioError(msg);
+          setSpotifyStatusMsg(msg);
+          return;
+        }
+
+        setSpotifyStatusMsg("Starting playback...");
+        const res = await spotifyControllerRef.current.playTrack(
+          current.spotifyUri,
+          0,
+          { trackName: current.trackTitle, artistName: current.artistName }
+        );
+        if (res.ok) {
+          setActiveAudioEngine("spotify");
+          setAudioError(null);
+          setSpotifyStatusMsg("Playing on Spotify");
+        } else {
+          const errText = `Spotify error: ${res.error}`;
+          setAudioError(errText);
+          setSpotifyStatusMsg(errText);
+        }
+      };
+
+      const initialRemaining = Math.ceil((startAtMs - Date.now()) / 1000);
+      if (initialRemaining <= 0) {
+        beginPlaybackNow();
+        return;
+      }
+
+      setStartCountdownSec(initialRemaining);
+      lastTickSecRef.current = initialRemaining;
+      if (!isMutedRef.current) {
+        soundEffects.playCountdownTick();
+      }
+
+      startTimerRef.current = setInterval(() => {
+        const msLeft = startAtMs - Date.now();
+        if (msLeft <= 0) {
+          if (startTimerRef.current) {
+            clearInterval(startTimerRef.current);
+            startTimerRef.current = null;
+          }
+          beginPlaybackNow();
+          return;
+        }
+        const secLeft = Math.ceil(msLeft / 1000);
+        if (secLeft !== lastTickSecRef.current) {
+          lastTickSecRef.current = secLeft;
+          setStartCountdownSec(secLeft);
+          if (!isMutedRef.current) {
+            soundEffects.playCountdownTick();
+          }
+        }
+      }, 100);
+    },
+    [pauseAllAudio, startMatch]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (startTimerRef.current) {
+        clearInterval(startTimerRef.current);
+        startTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Initialize Multiplayer Room Manager (Independent Pace + Shared Start/Scoreboard)
   useEffect(() => {
@@ -352,61 +519,52 @@ export default function GameRoomPage() {
         id: localPlayerId,
         name: localPlayerName,
         isHost,
+        isReady: isHost,
         progressPercent: 0,
         wpm: 0,
         score: 0,
         avatarColor: localAvatarColor,
+        spotifyState: spotifyDeviceReadyRef.current
+          ? "ready"
+          : spotifyTokenRef.current
+            ? "connecting"
+            : "none",
       },
       onPlayersChange: (updatedPlayers) => {
         setPlayers(updatedPlayers);
       },
       onEvent: (event: RoomBroadcastEvent) => {
         if (event.type === "REQUEST_STATE") {
-          // Host (or peer with a loaded song) shares the current track with late joiners
           const meta = selectedTrackMetaRef.current;
           if (meta && isHost) {
+            const currentPhase = useTypingStore.getState().phase;
             manager.broadcast({
               type: "TRACK_SELECTED",
               senderId: localPlayerId,
-              payload: meta,
+              payload: {
+                ...meta,
+                inProgress:
+                  currentPhase === "playing_audio" ||
+                  currentPhase === "paused_for_stanza",
+              },
             });
           }
         } else if (event.type === "TRACK_SELECTED") {
+          setMatchInProgressNotice(Boolean(event.payload.inProgress));
           fetchAndLoadTrack({
             ...event.payload,
             broadcastToPeers: false,
           });
         } else if (event.type === "START_MATCH") {
-          const st = useTypingStore.getState();
-          if (st.stanzas.length === 0) return;
-
-          manager.resetAllScoresAndProgress();
-          pauseAllAudio();
-          startMatch();
-
-          if (spotifyControllerRef.current && spotifyTokenRef.current && spotifyDeviceReadyRef.current) {
-            setSpotifyStatusMsg("Starting Spotify Playback from 0:00...");
-            spotifyControllerRef.current
-              .playTrack(st.spotifyUri, 0, {
-                trackName: st.trackTitle,
-                artistName: st.artistName,
-              })
-              .then((res) => {
-                if (res.ok) {
-                  setActiveAudioEngine("spotify");
-                  setSpotifyStatusMsg("Streaming via Spotify Premium SDK");
-                } else {
-                  setSpotifyStatusMsg(`Spotify Error: ${res.error}`);
-                }
-              });
-          } else if (!spotifyTokenRef.current && html5AudioRef.current && st.previewAudioUrl) {
-            html5AudioRef.current.volume = isMutedRef.current ? 0 : volumeRef.current;
-            html5AudioRef.current.currentTime = 0;
-            html5AudioRef.current.play().catch(() => {});
-            setActiveAudioEngine("html5_preview");
-            setSpotifyStatusMsg("Playing Preview Clip (Connect Spotify for Full Song)");
-          }
+          scheduleSynchronizedStart(event.payload.startedAt);
         } else if (event.type === "RESET_MATCH") {
+          if (startTimerRef.current) {
+            clearInterval(startTimerRef.current);
+            startTimerRef.current = null;
+          }
+          setStartCountdownSec(null);
+          setMatchInProgressNotice(false);
+          setAudioError(null);
           pauseAllAudio();
           manager.resetAllScoresAndProgress();
           resetGame();
@@ -428,7 +586,7 @@ export default function GameRoomPage() {
     localAvatarColor,
     isHost,
     fetchAndLoadTrack,
-    startMatch,
+    scheduleSynchronizedStart,
     pauseAllAudio,
     resetGame,
     // Keep localPlayerName excluded intentionally — updated in-place via updateLocalIdentity
@@ -553,48 +711,55 @@ export default function GameRoomPage() {
     persistCompletedRun();
   }, [phase, authInitialized, user, roomCode, trackTitle, score, history.length, persistCompletedRun]);
 
-  // Start Match Handler (unlocks and starts Spotify from 0:00)
+  // Guest clicks Ready inside a real user gesture to unlock browser audio autoplay
+  const handleToggleReady = async () => {
+    if (!spotifyControllerRef.current || !spotifyDeviceReady) return;
+    await spotifyControllerRef.current.unlockBrowserAudio();
+    const nextReady = !isLocalReady;
+    setIsLocalReady(nextReady);
+    roomManagerRef.current?.updateLocalIdentity({ isReady: nextReady });
+  };
+
+  // Manual retry button when Spotify playback fails or gets blocked mid-match
+  const handleRetryAudio = async () => {
+    if (!spotifyControllerRef.current || !spotifyDeviceReady) return;
+    const st = useTypingStore.getState();
+    setAudioError(null);
+    setSpotifyStatusMsg("Retrying Spotify playback...");
+    const res = await spotifyControllerRef.current.playTrack(
+      st.spotifyUri,
+      Math.max(0, st.playbackTimeMs),
+      { trackName: st.trackTitle, artistName: st.artistName }
+    );
+    if (res.ok) {
+      setActiveAudioEngine("spotify");
+      setSpotifyStatusMsg("Playing on Spotify");
+    } else {
+      const errText = `Spotify error: ${res.error}`;
+      setAudioError(errText);
+      setSpotifyStatusMsg(errText);
+    }
+  };
+
+  // Start Match Handler (unlocks host audio and fires a synced 3-2-1 start for everyone)
   const handleStartMatch = async () => {
-    roomManagerRef.current?.resetAllScoresAndProgress();
-    pauseAllAudio();
-
-    let startedSpotify = false;
-    if (spotifyDeviceReady && spotifyControllerRef.current) {
-      setSpotifyStatusMsg("Starting Spotify Playback from 0:00...");
-      const res = await spotifyControllerRef.current.playTrack(
-        spotifyUri,
-        0,
-        { trackName: trackTitle, artistName }
-      );
-      if (res.ok) {
-        startedSpotify = true;
-        setActiveAudioEngine("spotify");
-        setSpotifyStatusMsg("Streaming via Spotify Premium SDK");
-      } else {
-        setSpotifyStatusMsg(`Spotify Error: ${res.error}`);
-      }
+    if (blockedForSpotify || blockedForReady || !spotifyControllerRef.current) {
+      setSpotifyStatusMsg("Waiting for everyone to connect Spotify and click Ready");
+      return;
     }
 
-    // Only use the 30s preview stream if the user has NOT connected Spotify
-    if (!startedSpotify && !spotifyToken && html5AudioRef.current && previewAudioUrl) {
-      try {
-        html5AudioRef.current.volume = isMuted ? 0 : volume;
-        html5AudioRef.current.currentTime = 0;
-        await html5AudioRef.current.play();
-        setActiveAudioEngine("html5_preview");
-        setSpotifyStatusMsg("Playing Preview Clip (Connect Spotify for Full Song)");
-      } catch (err) {
-        console.warn("Audio playback failed:", err);
-      }
-    }
+    await spotifyControllerRef.current.unlockBrowserAudio();
 
-    startMatch();
+    const startAt =
+      players.length >= 2 ? Date.now() + 2600 : Date.now();
 
     roomManagerRef.current?.broadcast({
       type: "START_MATCH",
       senderId: localPlayerId,
-      payload: { startedAt: Date.now() },
+      payload: { startedAt: startAt },
     });
+
+    scheduleSynchronizedStart(startAt);
   };
 
   const handleUserTyped = (input: string) => {
@@ -638,18 +803,12 @@ export default function GameRoomPage() {
     setIsMuted(nextMute);
     const targetVol = nextMute ? 0 : volume;
     spotifyControllerRef.current?.setVolume(targetVol);
-    if (html5AudioRef.current) {
-      html5AudioRef.current.volume = targetVol;
-    }
   };
 
   const handleVolumeChange = (newVol: number) => {
     setVolume(newVol);
     setIsMuted(newVol === 0);
     spotifyControllerRef.current?.setVolume(newVol);
-    if (html5AudioRef.current) {
-      html5AudioRef.current.volume = newVol;
-    }
   };
 
   const handleCopyInvite = () => {
@@ -671,17 +830,6 @@ export default function GameRoomPage() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Hidden HTML5 Audio Element for instant audio preview playback */}
-      {previewAudioUrl && (
-        <audio
-          ref={html5AudioRef}
-          src={previewAudioUrl}
-          loop
-          preload="auto"
-          className="hidden"
-        />
-      )}
-
       {/* Top Navigation Bar */}
       <header className="border-b border-ink-line/15 bg-paper-bg/90 backdrop-blur-[2px] sticky top-0 z-30">
         <div className="max-w-5xl mx-auto px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -837,22 +985,59 @@ export default function GameRoomPage() {
         {/* Score Sheet Race Lanes */}
         <RacerProgressBar players={players} localPlayerId={localPlayerId} />
 
+        {/* Synchronized Start Countdown Banner */}
+        {startCountdownSec !== null && (
+          <div className="bg-marker-soft border-2 border-ink-line rounded-sm shadow-paper p-6 text-center space-y-1">
+            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-ink-muted">
+              Starting together
+            </p>
+            <div className="font-serif text-5xl font-bold text-redpen tabular-nums">
+              {startCountdownSec}
+            </div>
+          </div>
+        )}
+
+        {/* Audio Error Recovery Banner */}
+        {audioError && (phase === "playing_audio" || phase === "paused_for_stanza") && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-redpen-wash border border-redpen/60 rounded-[2px] font-mono text-xs text-redpen">
+            <span>{audioError}</span>
+            {spotifyDeviceReady && (
+              <button
+                type="button"
+                onClick={handleRetryAudio}
+                className="px-3 py-1 bg-paper-sheet text-ink border border-ink-line rounded-[2px] font-semibold hover:bg-marker-soft transition"
+              >
+                Retry audio
+              </button>
+            )}
+          </div>
+        )}
+
         {/* LOBBY PHASE: Tracklist Sheet & Room Controls */}
-        {phase === "lobby" && (
+        {phase === "lobby" && startCountdownSec === null && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Left 2 Columns: Song Search */}
             <div className="lg:col-span-2 bg-paper-sheet border border-ink-line rounded-sm shadow-paper p-5 sm:p-6 space-y-5">
               <div className="space-y-1 pb-3 border-b border-ink-line/15">
                 <h2 className="font-serif text-xl font-bold text-ink">
-                  Pick a song
+                  {canControlRoom ? "Pick a song" : "Selected song"}
                 </h2>
                 <p className="text-xs text-ink-muted font-mono">
-                  Search any track and choose the exact version from the dropdown
+                  {canControlRoom
+                    ? "Search any track and choose the exact version from the dropdown"
+                    : "The host chooses the song for the room"}
                 </p>
               </div>
 
-              {/* Multi-version song search with paper dropdown */}
-              <form
+              {matchInProgressNotice && (
+                <div className="p-2.5 bg-marker-soft border border-marker-ochre/45 rounded-[2px] font-mono text-xs text-ink">
+                  A match is already in progress — hang tight for the next song.
+                </div>
+              )}
+
+              {/* Multi-version song search with paper dropdown (host or solo) */}
+              {canControlRoom ? (
+                <form
                 ref={searchBoxRef}
                 onSubmit={handleSearchSongs}
                 className="relative space-y-3"
@@ -1015,6 +1200,13 @@ export default function GameRoomPage() {
                   </div>
                 )}
               </form>
+              ) : (
+                <div className="py-4 font-mono text-xs text-ink-muted">
+                  {trackTitle
+                    ? `${trackTitle} — ${artistName} is queued up. Click Ready on the right to enable audio.`
+                    : "Waiting for the host to pick a song…"}
+                </div>
+              )}
             </div>
 
             {/* Right Column: Match Slip */}
@@ -1028,15 +1220,83 @@ export default function GameRoomPage() {
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleStartMatch}
-                disabled={stanzas.length === 0 || isLoadingLyrics}
-                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-[2px] bg-redpen hover:bg-redpen-dark text-paper-sheet font-mono font-bold text-sm border border-ink-line shadow-paper-sm active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition disabled:opacity-50"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                Start song
-              </button>
+              <div className="space-y-3">
+                {blockedForSpotify && (
+                  <div className="p-2.5 bg-redpen-wash border border-redpen/45 rounded-[2px] font-mono text-[11px] text-redpen leading-relaxed">
+                    {localSpotifyState === "none" ? (
+                      <>
+                        Connect Spotify Premium to play.{" "}
+                        <a
+                          href={`/api/auth/spotify?returnTo=${encodeURIComponent(currentRoomReturnPath)}`}
+                          className="underline font-bold hover:text-redpen-dark"
+                        >
+                          Connect Spotify &rarr;
+                        </a>
+                      </>
+                    ) : localSpotifyState === "connecting" ? (
+                      <>Connecting to Spotify Web Player&hellip;</>
+                    ) : (
+                      <>
+                        Waiting for{" "}
+                        <strong>
+                          {playersMissingSpotify.map((p) => p.name).join(", ")}
+                        </strong>{" "}
+                        to connect Spotify.
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {!blockedForSpotify && blockedForReady && (
+                  <div className="p-2.5 bg-bluepen-wash border border-bluepen/40 rounded-[2px] font-mono text-[11px] text-bluepen leading-relaxed">
+                    Waiting for{" "}
+                    <strong>
+                      {guestsNotReady.map((p) => p.name).join(", ")}
+                    </strong>{" "}
+                    to click Ready (enables audio).
+                  </div>
+                )}
+
+                {canControlRoom ? (
+                  <button
+                    type="button"
+                    onClick={handleStartMatch}
+                    disabled={
+                      stanzas.length === 0 ||
+                      isLoadingLyrics ||
+                      blockedForSpotify ||
+                      blockedForReady
+                    }
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-[2px] bg-redpen hover:bg-redpen-dark text-paper-sheet font-mono font-bold text-sm border border-ink-line shadow-paper-sm active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition disabled:opacity-50"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    Start song
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleToggleReady}
+                    disabled={localSpotifyState !== "ready"}
+                    className={`w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-[2px] font-mono font-bold text-sm border border-ink-line shadow-paper-sm active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition disabled:opacity-50 ${
+                      isLocalReady
+                        ? "bg-forest-wash text-forest border-forest"
+                        : "bg-bluepen hover:bg-bluepen-dark text-paper-sheet"
+                    }`}
+                  >
+                    {isLocalReady ? (
+                      <>
+                        <Check className="w-4 h-4" />
+                        Ready &middot; waiting for host
+                      </>
+                    ) : (
+                      <>
+                        <Headphones className="w-4 h-4" />
+                        Ready &mdash; enable audio
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}

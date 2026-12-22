@@ -1,14 +1,18 @@
 import { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseClient } from "../supabase/client";
 
+export type SpotifySyncState = "none" | "connecting" | "ready";
+
 export interface RoomPlayer {
   id: string;
   name: string;
   isHost: boolean;
+  isReady?: boolean;
   progressPercent: number;
   wpm: number;
   score: number;
   avatarColor: string;
+  spotifyState?: SpotifySyncState;
 }
 
 export interface TrackSelectedPayload {
@@ -18,6 +22,7 @@ export interface TrackSelectedPayload {
   albumArtUrl: string;
   spotifyUri: string;
   durationSeconds: number;
+  inProgress?: boolean;
 }
 
 export type RoomBroadcastEvent =
@@ -118,6 +123,8 @@ export class MultiplayerRoomManager {
                 this.playersMap.set(p.id, {
                   ...p,
                   name: p.name || existing?.name || "Player",
+                  spotifyState: p.spotifyState ?? existing?.spotifyState ?? "none",
+                  isReady: p.isReady ?? existing?.isReady ?? false,
                   progressPercent: existing?.progressPercent ?? p.progressPercent ?? 0,
                   wpm: existing?.wpm ?? p.wpm ?? 0,
                   score: existing?.score ?? p.score ?? 0,
@@ -194,7 +201,7 @@ export class MultiplayerRoomManager {
         score: existing?.score ?? incoming.score ?? 0,
       });
       this.emitPlayersList();
-      if (isNew || existing?.name !== incoming.name) {
+      if (isNew || existing?.name !== incoming.name || existing?.spotifyState !== incoming.spotifyState || existing?.isReady !== incoming.isReady) {
         this.broadcast({
           type: "PLAYER_JOINED",
           senderId: this.localPlayer.id,
@@ -245,10 +252,26 @@ export class MultiplayerRoomManager {
     }
   }
 
-  public updateLocalIdentity(patch: Partial<Pick<RoomPlayer, "name">>): void {
-    const nextName = patch.name?.trim();
-    if (!nextName || nextName === this.localPlayer.name) return;
-    this.localPlayer = { ...this.localPlayer, name: nextName };
+  public updateLocalIdentity(
+    patch: Partial<Pick<RoomPlayer, "name" | "spotifyState" | "isReady">>
+  ): void {
+    const nextName = patch.name !== undefined ? patch.name.trim() : this.localPlayer.name;
+    const nextSpotifyState = patch.spotifyState ?? this.localPlayer.spotifyState;
+    const nextIsReady = patch.isReady ?? this.localPlayer.isReady;
+    if (
+      (!nextName || nextName === this.localPlayer.name) &&
+      nextSpotifyState === this.localPlayer.spotifyState &&
+      nextIsReady === this.localPlayer.isReady
+    ) {
+      return;
+    }
+
+    this.localPlayer = {
+      ...this.localPlayer,
+      name: nextName || this.localPlayer.name,
+      spotifyState: nextSpotifyState,
+      isReady: nextIsReady,
+    };
     this.playersMap.set(this.localPlayer.id, this.localPlayer);
     this.emitPlayersList();
 

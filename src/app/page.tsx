@@ -170,6 +170,10 @@ export default function HomePage() {
               </div>
             </form>
           </div>
+
+          <p className="font-mono text-[11px] text-ink-muted pt-1">
+            Spotify Premium is required to stream full tracks in sync with the lyrics (best on desktop Chrome, Edge, Firefox, or Safari).
+          </p>
         </section>
 
         {/* Simple marginalia instructions */}

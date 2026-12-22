@@ -57,6 +57,34 @@ export function RacerProgressBar({ players, localPlayerId }: RacerProgressBarPro
                       host
                     </span>
                   )}
+
+                  <span
+                    className={`px-1.5 py-[1px] font-mono text-[10px] rounded-[2px] border ${
+                      player.spotifyState === "ready"
+                        ? "text-forest bg-forest-wash border-forest/40"
+                        : player.spotifyState === "connecting"
+                          ? "text-ink-muted bg-paper-bg border-ink-line/25"
+                          : "text-redpen bg-redpen-wash border-redpen/45"
+                    }`}
+                  >
+                    {player.spotifyState === "ready"
+                      ? "spotify"
+                      : player.spotifyState === "connecting"
+                        ? "linking…"
+                        : "no spotify"}
+                  </span>
+
+                  {!player.isHost && player.spotifyState === "ready" && (
+                    <span
+                      className={`px-1.5 py-[1px] font-mono text-[10px] rounded-[2px] border ${
+                        player.isReady
+                          ? "text-bluepen bg-bluepen-wash border-bluepen/40"
+                          : "text-ink-muted bg-paper-bg border-ink-line/25"
+                      }`}
+                    >
+                      {player.isReady ? "ready" : "not ready"}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-4 font-mono text-xs tabular-nums shrink-0">

@@ -18,7 +18,6 @@ export interface TrackLyricsPayload {
   albumName?: string;
   albumArtUrl?: string;
   spotifyUri?: string;
-  previewAudioUrl?: string;
   durationSeconds: number;
   syncedLrc: string;
   lines: LyricLine[];
@@ -41,34 +40,6 @@ export interface SongSearchMatch {
 }
 
 const LRCLIB_BASE_URL = "https://lrclib.net/api";
-
-/**
- * Queries the free iTunes Search API for a guaranteed audio preview stream (.m4a) and album artwork.
- */
-async function fetchItunesAudioPreview(
-  trackName: string,
-  artistName: string
-): Promise<{ previewUrl?: string; artworkUrl?: string }> {
-  try {
-    const term = encodeURIComponent(`${trackName} ${artistName}`);
-    const res = await fetch(
-      `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=1`,
-      { next: { revalidate: 3600 } }
-    );
-    if (!res.ok) return {};
-    const data = await res.json();
-    const item = data?.results?.[0];
-    if (!item) return {};
-    return {
-      previewUrl: item.previewUrl || undefined,
-      artworkUrl: item.artworkUrl100
-        ? String(item.artworkUrl100).replace("100x100bb", "300x300bb")
-        : undefined,
-    };
-  } catch {
-    return {};
-  }
-}
 
 /**
  * Deduplicates near-identical LRCLIB entries while keeping distinct versions (album/duration/artist),
@@ -176,9 +147,6 @@ export async function fetchSyncedLyricsFromLrclib(params: {
     "User-Agent": "lyrquick/1.0 (https://github.com/lyrquick)",
   };
 
-  // Fetch iTunes audio preview stream in parallel
-  const itunesPromise = fetchItunesAudioPreview(trackName, artistName);
-
   try {
     // 1. Try exact match endpoint first
     const getRes = await fetch(`${LRCLIB_BASE_URL}/get?${searchParams.toString()}`, {
@@ -189,15 +157,12 @@ export async function fetchSyncedLyricsFromLrclib(params: {
     if (getRes.ok) {
       const data = (await getRes.json()) as LrclibResponse;
       if (data.syncedLyrics) {
-        const itunes = await itunesPromise;
         const lines = parseLrcLyrics(data.syncedLyrics);
         const stanzas = groupLinesIntoStanzas(lines, (data.duration || durationSeconds) * 1000);
         return {
           trackName: data.trackName || trackName,
           artistName: data.artistName || artistName,
           albumName: data.albumName || albumName,
-          albumArtUrl: itunes.artworkUrl,
-          previewAudioUrl: itunes.previewUrl,
           durationSeconds: data.duration || durationSeconds,
           syncedLrc: data.syncedLyrics,
           lines,
@@ -231,7 +196,6 @@ export async function fetchSyncedLyricsFromLrclib(params: {
 
       const bestSynced = syncedResults[0];
       if (bestSynced && bestSynced.syncedLyrics) {
-        const itunes = await itunesPromise;
         const lines = parseLrcLyrics(bestSynced.syncedLyrics);
         const stanzas = groupLinesIntoStanzas(
           lines,
@@ -241,8 +205,6 @@ export async function fetchSyncedLyricsFromLrclib(params: {
           trackName: bestSynced.trackName || trackName,
           artistName: bestSynced.artistName || artistName,
           albumName: bestSynced.albumName || albumName,
-          albumArtUrl: itunes.artworkUrl,
-          previewAudioUrl: itunes.previewUrl,
           durationSeconds: bestSynced.duration || durationSeconds,
           syncedLrc: bestSynced.syncedLyrics,
           lines,
@@ -256,13 +218,10 @@ export async function fetchSyncedLyricsFromLrclib(params: {
   }
 
   // No synced lyrics found for this track version
-  const itunes = await itunesPromise;
   return {
     trackName,
     artistName,
     albumName,
-    albumArtUrl: itunes.artworkUrl,
-    previewAudioUrl: itunes.previewUrl,
     durationSeconds,
     syncedLrc: "",
     lines: [],

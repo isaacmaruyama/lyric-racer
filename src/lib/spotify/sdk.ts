@@ -34,13 +34,17 @@ export class SpotifyPlaybackController {
   private deviceId: string | null = null;
   private accessToken: string | null = null;
 
+  private onTokenRefresh?: () => Promise<string | null>;
+
   public async initialize(
     accessToken: string,
     onReady: (deviceId: string) => void,
     onStateChange: (positionMs: number, paused: boolean) => void,
-    onError: (errMessage: string) => void
+    onError: (errMessage: string) => void,
+    onTokenRefresh?: () => Promise<string | null>
   ): Promise<void> {
     this.accessToken = accessToken;
+    this.onTokenRefresh = onTokenRefresh;
 
     if (typeof window === "undefined") return;
 
@@ -50,7 +54,19 @@ export class SpotifyPlaybackController {
       this.player = new window.Spotify.Player({
         name: "lyrquick Web Player",
         getOAuthToken: (cb) => {
-          if (this.accessToken) cb(this.accessToken);
+          if (this.onTokenRefresh) {
+            this.onTokenRefresh()
+              .then((freshToken) => {
+                const tokenToUse = freshToken || this.accessToken;
+                if (freshToken) this.accessToken = freshToken;
+                if (tokenToUse) cb(tokenToUse);
+              })
+              .catch(() => {
+                if (this.accessToken) cb(this.accessToken);
+              });
+          } else if (this.accessToken) {
+            cb(this.accessToken);
+          }
         },
         volume: 0.85,
       });
@@ -186,6 +202,15 @@ export class SpotifyPlaybackController {
         );
 
       let res = await sendPlayRequest(targetUri);
+
+      // Refresh expired token once on 401 before retrying
+      if (res.status === 401 && this.onTokenRefresh) {
+        const freshToken = await this.onTokenRefresh();
+        if (freshToken) {
+          this.accessToken = freshToken;
+          res = await sendPlayRequest(targetUri);
+        }
+      }
 
       // If device went dormant or returned an error, wake/transfer device and retry
       if (!res.ok) {
