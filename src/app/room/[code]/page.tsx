@@ -13,38 +13,52 @@ import {
 import { SpotifyPlaybackController, soundEffects } from "@/lib/spotify/sdk";
 import { RacerProgressBar } from "@/components/game/RacerProgressBar";
 import { TypingArena } from "@/components/game/TypingArena";
+import { BrandMark } from "@/components/BrandMark";
+import { AuthStatusBar } from "@/components/AuthStatusBar";
+import { useAuthStore } from "@/lib/auth/useAuthStore";
+import { saveGameRun } from "@/lib/progress/repository";
+import { summarizeRunFromHistory } from "@/lib/progress/stats";
 import {
-  Music2,
-  Users,
-  Copy,
-  Check,
-  Play,
-  Bot,
-  Search,
-  Radio,
-  Sparkles,
-  Award,
-  RotateCcw,
   ArrowLeft,
+  Bot,
+  Check,
+  Copy,
   Headphones,
+  Music2,
+  Play,
+  RotateCcw,
+  Search,
   Volume2,
   VolumeX,
 } from "lucide-react";
 
-const AVATAR_COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4"];
+const AVATAR_COLORS = ["#c83e2b", "#24558a", "#216e43", "#b87614", "#6d3c7a", "#1f6e78"];
 
 export default function GameRoomPage() {
   const params = useParams<{ code: string }>();
   const searchParams = useSearchParams();
   const roomCode = (params?.code || "LYRIC1").toUpperCase();
-  const playerNameParam = searchParams.get("name") || "Player";
   const isHostParam = searchParams.get("host") !== "false";
+
+  const { user, displayName: authDisplayName, isInitialized: authInitialized, initialize: initAuth } =
+    useAuthStore();
+
+  useEffect(() => {
+    initAuth();
+  }, [initAuth]);
 
   const [localPlayerId] = useState(
     () => `p-${Math.random().toString(36).substring(2, 9)}`
   );
-  const [localPlayerName] = useState(playerNameParam);
+  const effectiveNameParam =
+    searchParams.get("name") || (authDisplayName || "Player");
+  const [localPlayerName] = useState(effectiveNameParam);
   const [isHost] = useState(isHostParam);
+
+  // Saved run state for signed-in users
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const savedRunKeyRef = useRef<string | null>(null);
 
   const [players, setPlayers] = useState<RoomPlayer[]>([]);
   const [syncMode, setSyncMode] = useState<"supabase" | "local_broadcast">("local_broadcast");
@@ -73,6 +87,7 @@ export default function GameRoomPage() {
     phase,
     trackTitle,
     artistName,
+    albumArtUrl,
     spotifyUri,
     previewAudioUrl,
     durationMs,
@@ -368,6 +383,52 @@ export default function GameRoomPage() {
     return () => clearInterval(timer);
   }, [phase, isMuted, tickCountdown, resumeActiveAudio, players]);
 
+  // Persist completed song runs automatically for signed-in players
+  const persistCompletedRun = useCallback(async () => {
+    if (!user || phase !== "game_over" || history.length === 0) return;
+
+    const summary = summarizeRunFromHistory(history, stanzas.length);
+    setSaveStatus("saving");
+    setSaveError(null);
+
+    const { error } = await saveGameRun(user.id, {
+      trackTitle: trackTitle || "Untitled track",
+      artistName: artistName || "Unknown artist",
+      spotifyUri: spotifyUri || undefined,
+      roomCode,
+      score,
+      averageWpm,
+      accuracyPercent: summary.accuracyPercent,
+      linesCompleted: summary.linesCompleted,
+      totalLines: summary.totalLines,
+      bestStreak: summary.bestStreak,
+    });
+
+    if (error) {
+      setSaveStatus("error");
+      setSaveError(error);
+    } else {
+      setSaveStatus("saved");
+    }
+  }, [user, phase, history, stanzas.length, trackTitle, artistName, spotifyUri, roomCode, score, averageWpm]);
+
+  useEffect(() => {
+    if (phase !== "game_over") {
+      savedRunKeyRef.current = null;
+      setSaveStatus("idle");
+      setSaveError(null);
+      return;
+    }
+
+    if (!authInitialized || !user || history.length === 0) return;
+
+    const matchKey = `${roomCode}::${trackTitle}::${score}::${history.length}`;
+    if (savedRunKeyRef.current === matchKey) return;
+    savedRunKeyRef.current = matchKey;
+
+    persistCompletedRun();
+  }, [phase, authInitialized, user, roomCode, trackTitle, score, history.length, persistCompletedRun]);
+
   // Start Match Handler (unlocks and starts Spotify from 0:00)
   const handleStartMatch = async () => {
     roomManagerRef.current?.resetAllProgressForNewStanza();
@@ -512,7 +573,7 @@ export default function GameRoomPage() {
   const currentRoomReturnPath = `/room/${roomCode}?name=${encodeURIComponent(localPlayerName)}&host=${isHost}`;
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
+    <div className="min-h-screen flex flex-col">
       {/* Hidden HTML5 Audio Element for instant audio preview playback */}
       {previewAudioUrl && (
         <audio
@@ -525,44 +586,41 @@ export default function GameRoomPage() {
       )}
 
       {/* Top Navigation Bar */}
-      <header className="border-b border-zinc-800/80 bg-zinc-900/60 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+      <header className="border-b border-ink-line/15 bg-paper-bg/90 backdrop-blur-[2px] sticky top-0 z-30">
+        <div className="max-w-5xl mx-auto px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 sm:gap-4">
             <Link
               href="/"
               onClick={pauseAllAudio}
-              className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
+              className="inline-flex items-center gap-1 font-mono text-xs text-ink-muted hover:text-ink transition"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Lobby
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back
             </Link>
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-emerald-500 flex items-center justify-center text-zinc-950 font-bold">
-                <Music2 className="w-5 h-5" />
-              </div>
-              <div>
-                <span className="font-bold tracking-tight text-white">LyricRacer</span>
-                <span className="ml-2 px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-zinc-800 text-emerald-400 border border-zinc-700">
-                  Room {roomCode}
-                </span>
-              </div>
-            </div>
+
+            <span className="h-4 w-px bg-ink-line/20" aria-hidden="true" />
+
+            <BrandMark size="sm" />
+
+            <span className="px-2 py-0.5 font-mono text-[11px] font-bold tracking-widest uppercase bg-marker-soft border border-dashed border-ink-line/60 text-ink rounded-[2px]">
+              {roomCode}
+            </span>
           </div>
 
           {/* Room Sync, Volume & Spotify Controls */}
-          <div className="flex items-center gap-3">
-            {/* Volume Controls */}
-            <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 rounded-xl">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Analog volume control */}
+            <div className="flex items-center gap-2 bg-paper-sheet border border-ink-line/40 px-2.5 py-1 rounded-[2px]">
               <button
                 type="button"
                 onClick={handleToggleMute}
-                title={isMuted ? "Unmute Audio" : "Mute Audio"}
-                className="text-zinc-400 hover:text-white transition"
+                title={isMuted ? "Unmute audio" : "Mute audio"}
+                className="text-ink-soft hover:text-ink transition"
               >
                 {isMuted ? (
-                  <VolumeX className="w-4 h-4 text-rose-400" />
+                  <VolumeX className="w-3.5 h-3.5 text-redpen" />
                 ) : (
-                  <Volume2 className="w-4 h-4 text-emerald-400" />
+                  <Volume2 className="w-3.5 h-3.5 text-ink" />
                 )}
               </button>
               <input
@@ -571,31 +629,35 @@ export default function GameRoomPage() {
                 max={1}
                 step={0.05}
                 value={isMuted ? 0 : volume}
-                onChange={(e) => handleVolumeChange( parseFloat(e.target.value) )}
-                aria-label="Audio Volume"
-                className="w-16 accent-emerald-500 cursor-pointer h-1.5 bg-zinc-700 rounded-lg"
+                onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+                aria-label="Audio volume"
+                className="paper-slider w-16"
               />
             </div>
 
-            <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs bg-zinc-800/90 text-zinc-300 border border-zinc-700">
-              <Radio className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
-              {syncMode === "supabase" ? "Supabase Realtime" : "Multi-Tab Live Sync"}
+            <span className="hidden md:inline-flex items-center gap-1.5 px-2 py-1 font-mono text-[11px] text-ink-muted">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  syncMode === "supabase" ? "bg-forest" : "bg-marker-ochre"
+                }`}
+              />
+              {syncMode === "supabase" ? "Live sync" : "Local tabs"}
             </span>
 
             <button
               type="button"
               onClick={handleCopyInvite}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 transition"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] font-mono text-xs font-semibold bg-paper-sheet text-ink border border-ink-line shadow-[1px_1px_0px_#2c2721] hover:bg-paper-desk active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition"
             >
               {copiedCode ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  Invite URL Copied!
+                  <Check className="w-3.5 h-3.5 text-forest" />
+                  Copied
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5 text-zinc-400" />
-                  Copy Opponent Link
+                  <Copy className="w-3.5 h-3.5 text-ink-muted" />
+                  Invite
                 </>
               )}
             </button>
@@ -603,56 +665,66 @@ export default function GameRoomPage() {
             {!spotifyToken ? (
               <a
                 href={`/api/auth/spotify?returnTo=${encodeURIComponent(currentRoomReturnPath)}`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#1DB954] hover:bg-[#1ed760] text-zinc-950 transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] font-mono text-xs font-semibold bg-paper-sheet text-forest border border-forest/60 hover:bg-forest-wash transition"
               >
                 <Headphones className="w-3.5 h-3.5" />
-                Connect Spotify Premium
+                Spotify
               </a>
             ) : (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] font-mono text-xs font-semibold bg-forest-wash text-forest border border-forest/45">
                 <Headphones className="w-3.5 h-3.5" />
-                {spotifyDeviceReady ? "Spotify SDK Ready" : "Spotify Connected"}
+                {spotifyDeviceReady ? "Spotify ready" : "Linked"}
               </span>
             )}
+
+            <AuthStatusBar nextPath={currentRoomReturnPath} compact />
           </div>
         </div>
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-6">
-        {/* Track Header & Progress Bar */}
-        <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center text-zinc-950 font-bold shrink-0 shadow-md">
-              <Music2 className="w-6 h-6" />
-            </div>
-            <div>
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-5 py-6 space-y-5">
+        {/* Track Index Card & Timeline */}
+        <div className="bg-paper-sheet border border-ink-line rounded-sm shadow-paper-sm p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            {albumArtUrl ? (
+              <img
+                src={albumArtUrl}
+                alt={trackTitle ? `${trackTitle} cover` : "Album cover"}
+                className="w-12 h-12 object-cover border border-ink-line rounded-[2px] shrink-0 bg-paper-desk"
+              />
+            ) : (
+              <div className="w-12 h-12 bg-paper-desk border border-ink-line rounded-[2px] flex items-center justify-center text-ink-soft shrink-0">
+                <Music2 className="w-5 h-5" />
+              </div>
+            )}
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold text-white">
-                  {trackTitle || "Select a Song"}
+                <h1 className="font-serif text-lg sm:text-xl font-bold text-ink truncate">
+                  {trackTitle || "Pick a song"}
                 </h1>
-                <span className="px-2 py-0.5 text-[10px] font-mono uppercase rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  {lyricsSourceBadge === "lrclib" ? "LRCLIB Synced" : "Curated LRC"}
+                <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider bg-paper-bg text-ink-muted border border-ink-line/30 rounded-[2px] shrink-0">
+                  {lyricsSourceBadge === "lrclib" ? "LRCLIB" : "Curated"}
                 </span>
               </div>
-              <p className="text-xs text-zinc-400">
-                {artistName} • {stanzas.filter((s) => s.isChallenge).length} Stanza Races
+              <p className="text-xs text-ink-soft font-mono truncate">
+                {artistName} &middot; {stanzas.filter((s) => s.isChallenge).length} lines
               </p>
             </div>
           </div>
 
           {/* Song Timeline */}
-          <div className="w-full md:w-80 space-y-1.5">
-            <div className="flex justify-between text-xs font-mono text-zinc-400">
+          <div className="w-full md:w-80 space-y-1.5 shrink-0">
+            <div className="flex justify-between items-baseline gap-2 font-mono text-[11px] text-ink-muted tabular-nums">
               <span>{formatTime(playbackTimeMs)}</span>
-              <span className="text-emerald-400/90 truncate max-w-[195px]">
+              <span className="text-ink-soft truncate max-w-[205px]">
                 {spotifyStatusMsg}
               </span>
               <span>{formatTime(durationMs)}</span>
             </div>
-            <div className="h-2 w-full bg-zinc-800 rounded-full overflow-hidden">
+            <div className="h-1.5 w-full bg-paper-bg border border-ink-line/40 rounded-[1px] overflow-hidden">
               <div
-                className="h-full bg-emerald-500 transition-all duration-200"
+                className="h-full bg-ink transition-all duration-200"
                 style={{
                   width: `${Math.min(100, Math.round((playbackTimeMs / Math.max(1, durationMs)) * 100))}%`,
                 }}
@@ -661,24 +733,21 @@ export default function GameRoomPage() {
           </div>
         </div>
 
-        {/* Live Multiplayer Race Lanes */}
+        {/* Score Sheet Race Lanes */}
         <RacerProgressBar players={players} localPlayerId={localPlayerId} />
 
-        {/* LOBBY PHASE: Track Selection & Match Start */}
+        {/* LOBBY PHASE: Tracklist Sheet & Room Controls */}
         {phase === "lobby" && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left 2 Columns: Preset Songs & Live LRCLIB Search */}
-            <div className="lg:col-span-2 bg-zinc-900/90 border border-zinc-800 rounded-3xl p-6 space-y-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Sparkles className="w-5 h-5 text-emerald-400" />
-                    Choose Track & Synchronized Lyrics
-                  </h2>
-                  <p className="text-xs text-zinc-400">
-                    Pick a featured track or query any song live from LRCLIB (lrclib.net)
-                  </p>
-                </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Left 2 Columns: Songbook & LRCLIB Search */}
+            <div className="lg:col-span-2 bg-paper-sheet border border-ink-line rounded-sm shadow-paper p-5 sm:p-6 space-y-6">
+              <div className="space-y-1 pb-3 border-b border-ink-line/15">
+                <h2 className="font-serif text-xl font-bold text-ink">
+                  Tracklist
+                </h2>
+                <p className="text-xs text-ink-muted font-mono">
+                  Choose a song below or search any track on LRCLIB
+                </p>
               </div>
 
               {/* Preset Track Cards */}
@@ -701,19 +770,28 @@ export default function GameRoomPage() {
                           broadcastToPeers: true,
                         });
                       }}
-                      className={`text-left p-3.5 rounded-2xl border transition flex flex-col justify-between gap-2 ${
+                      className={`text-left p-3 rounded-[2px] border transition flex flex-col justify-between gap-2 ${
                         isSelected
-                          ? "bg-emerald-500/15 border-emerald-500 text-white shadow-lg shadow-emerald-500/10"
-                          : "bg-zinc-950/70 border-zinc-800 hover:border-zinc-700 text-zinc-300"
+                          ? "bg-marker-soft border-ink-line shadow-paper-sm text-ink"
+                          : "bg-paper-bg/60 border-ink-line/35 hover:border-ink-line hover:bg-paper-sheet text-ink-soft"
                       }`}
                     >
                       <div>
-                        <div className="font-bold text-sm truncate">{preset.trackName}</div>
-                        <div className="text-xs text-zinc-400 truncate">{preset.artistName}</div>
+                        <div className="font-serif font-bold text-sm text-ink leading-snug line-clamp-1">
+                          {preset.trackName}
+                        </div>
+                        <div className="text-xs text-ink-muted truncate">
+                          {preset.artistName}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-emerald-400">
-                        {Math.floor(preset.durationSeconds / 60)}:
-                        {(preset.durationSeconds % 60).toString().padStart(2, "0")} • Audio Ready
+                      <div className="flex items-center justify-between font-mono text-[11px]">
+                        <span className="text-ink-muted tabular-nums">
+                          {Math.floor(preset.durationSeconds / 60)}:
+                          {(preset.durationSeconds % 60).toString().padStart(2, "0")}
+                        </span>
+                        {isSelected && (
+                          <span className="text-redpen font-bold">selected</span>
+                        )}
                       </div>
                     </button>
                   );
@@ -732,80 +810,78 @@ export default function GameRoomPage() {
                     broadcastToPeers: true,
                   });
                 }}
-                className="pt-4 border-t border-zinc-800/80 space-y-3"
+                className="pt-4 border-t border-dashed border-ink-line/25 space-y-3"
               >
-                <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Search Any Song via Open-Source LRCLIB API
+                <label className="block font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
+                  Search another song
                 </label>
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
                     type="text"
-                    placeholder="Track title (e.g. Anti-Hero)"
+                    placeholder="Track title"
                     value={customTrackQuery}
                     onChange={(e) => setCustomTrackQuery(e.target.value)}
-                    className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                    className="flex-1 px-2.5 py-2 bg-transparent border-0 border-b-2 border-ink-line/35 text-sm font-serif text-ink placeholder:text-ink-faint focus:outline-none focus:border-redpen transition"
                   />
                   <input
                     type="text"
-                    placeholder="Artist (e.g. Taylor Swift)"
+                    placeholder="Artist"
                     value={customArtistQuery}
                     onChange={(e) => setCustomArtistQuery(e.target.value)}
-                    className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
+                    className="flex-1 px-2.5 py-2 bg-transparent border-0 border-b-2 border-ink-line/35 text-sm font-serif text-ink placeholder:text-ink-faint focus:outline-none focus:border-redpen transition"
                   />
                   <button
                     type="submit"
                     disabled={isLoadingLyrics}
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-semibold text-white transition disabled:opacity-50"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[2px] bg-paper-bg hover:bg-paper-desk border border-ink-line font-mono text-xs font-semibold text-ink transition disabled:opacity-50"
                   >
-                    <Search className="w-4 h-4" />
-                    {isLoadingLyrics ? "Fetching..." : "Fetch LRC"}
+                    <Search className="w-3.5 h-3.5" />
+                    {isLoadingLyrics ? "Loading..." : "Load"}
                   </button>
                 </div>
               </form>
             </div>
 
-            {/* Right Column: Match Controls & Bot Spawner */}
-            <div className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-6 flex flex-col justify-between space-y-6">
+            {/* Right Column: Match Slip */}
+            <div className="bg-paper-sheet border border-ink-line rounded-sm shadow-paper p-5 sm:p-6 flex flex-col justify-between gap-6">
               <div className="space-y-4">
-                <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                  <Users className="w-5 h-5 text-emerald-400" />
-                  Battle Lobby
-                </h2>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Share the room link or open another browser tab to race live. When the song hits a
-                  masked stanza, playback pauses and everyone races to type the full stanza!
-                </p>
-
-                <div className="p-3.5 rounded-2xl bg-zinc-950/80 border border-zinc-800 space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-zinc-400">Total Stanzas:</span>
-                    <strong className="text-zinc-200">{stanzas.length}</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-zinc-400">Challenge Pauses:</span>
-                    <strong className="text-emerald-400">
-                      {stanzas.filter((s) => s.isChallenge).length} Stanzas
-                    </strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-zinc-400">Audio Source:</span>
-                    <strong className="text-emerald-400">
-                      {spotifyDeviceReady
-                        ? "Spotify Web Playback SDK"
-                        : previewAudioUrl
-                          ? "High-Quality Track Stream"
-                          : "Loading Audio..."}
-                    </strong>
-                  </div>
+                <div className="pb-3 border-b border-ink-line/15 space-y-1">
+                  <h2 className="font-serif text-xl font-bold text-ink">
+                    Ready to play
+                  </h2>
+                  <p className="text-xs text-ink-soft leading-relaxed">
+                    Share the invite link or open another tab to race side by side.
+                  </p>
                 </div>
+
+                <dl className="divide-y divide-dashed divide-ink-line/20 font-mono text-xs">
+                  <div className="flex justify-between py-2">
+                    <dt className="text-ink-muted">Lyric lines</dt>
+                    <dd className="text-ink font-bold tabular-nums">{stanzas.length}</dd>
+                  </div>
+                  <div className="flex justify-between py-2 gap-3">
+                    <dt className="text-ink-muted shrink-0">Audio</dt>
+                    <dd className="text-right font-semibold text-forest truncate">
+                      {spotifyDeviceReady
+                        ? "Spotify Web Player"
+                        : previewAudioUrl
+                          ? "Preview stream"
+                          : "Loading..."}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <dt className="text-ink-muted">Matching</dt>
+                    <dd className="text-ink font-semibold">Case-free</dd>
+                  </div>
+                </dl>
 
                 <button
                   type="button"
                   onClick={() => roomManagerRef.current?.addSimulatedBot()}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 text-xs font-semibold transition"
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-[2px] bg-transparent hover:bg-plum-wash text-plum border border-dashed border-plum/55 font-mono text-xs font-semibold transition"
                 >
-                  <Bot className="w-4 h-4" />
-                  + Add AI Bot Rival to Room
+                  <Bot className="w-3.5 h-3.5" />
+                  + Add bot rival
                 </button>
               </div>
 
@@ -813,10 +889,10 @@ export default function GameRoomPage() {
                 type="button"
                 onClick={handleStartMatch}
                 disabled={stanzas.length === 0 || isLoadingLyrics}
-                className="w-full inline-flex items-center justify-center gap-2 px-6 py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-base shadow-lg shadow-emerald-500/25 transition disabled:opacity-50"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-[2px] bg-redpen hover:bg-redpen-dark text-paper-sheet font-mono font-bold text-sm border border-ink-line shadow-paper-sm active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition disabled:opacity-50"
               >
-                <Play className="w-5 h-5 fill-current" />
-                Start Multiplayer Battle
+                <Play className="w-4 h-4 fill-current" />
+                Start song
               </button>
             </div>
           </div>
@@ -867,53 +943,146 @@ export default function GameRoomPage() {
           />
         )}
 
-        {/* GAME OVER PODIUM PHASE */}
+        {/* GAME OVER — Graded Sheet Summary */}
         {phase === "game_over" && (
-          <div className="bg-zinc-900/95 border border-zinc-800 rounded-3xl p-8 text-center space-y-6 shadow-2xl">
-            <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-400">
-              <Award className="w-8 h-8" />
-            </div>
+          <div className="ruled-sheet masking-tape border border-ink-line rounded-sm shadow-paper p-6 sm:p-10 sm:pl-16 space-y-7">
+            <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-ink-line/20">
+              <div className="space-y-1">
+                <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-ink-muted">
+                  Final sheet
+                </p>
+                <h2 className="font-serif text-3xl font-bold text-ink">
+                  {trackTitle}
+                </h2>
+                <p className="font-mono text-xs text-ink-soft">{artistName}</p>
+              </div>
 
-            <div className="space-y-1">
-              <h2 className="text-3xl font-extrabold text-white">Song Complete!</h2>
-              <p className="text-sm text-zinc-400">
-                {trackTitle} — {artistName}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-xl mx-auto">
-              <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800">
-                <div className="text-xs text-zinc-400">Final Score</div>
-                <div className="text-2xl font-bold text-amber-400 font-mono">
+              <div className="px-4 py-2 border-2 border-redpen text-redpen font-mono font-bold text-center rotate-[-4deg] rounded-sm">
+                <div className="text-[10px] uppercase tracking-widest">Score</div>
+                <div className="text-2xl tabular-nums leading-tight">
                   {score.toLocaleString()}
                 </div>
               </div>
-              <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800">
-                <div className="text-xs text-zinc-400">Average Speed</div>
-                <div className="text-2xl font-bold text-emerald-400 font-mono">
-                  {averageWpm} WPM
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 font-mono">
+              <div className="border-t border-ink-line/25 pt-2">
+                <div className="text-[11px] uppercase tracking-wider text-ink-muted">
+                  Recalled
+                </div>
+                <div className="text-xl font-bold text-ink tabular-nums">
+                  {history.filter((h) => h.outcome === "completed").length} /{" "}
+                  {history.length}
                 </div>
               </div>
-              <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800">
-                <div className="text-xs text-zinc-400">Stanzas Completed</div>
-                <div className="text-2xl font-bold text-white font-mono">
-                  {history.filter((h) => h.outcome === "completed").length} / {history.length}
+              <div className="border-t border-ink-line/25 pt-2">
+                <div className="text-[11px] uppercase tracking-wider text-ink-muted">
+                  Avg speed
+                </div>
+                <div className="text-xl font-bold text-forest tabular-nums">
+                  {averageWpm} wpm
+                </div>
+              </div>
+              <div className="border-t border-ink-line/25 pt-2 col-span-2 sm:col-span-1">
+                <div className="text-[11px] uppercase tracking-wider text-ink-muted">
+                  Total pts
+                </div>
+                <div className="text-xl font-bold text-redpen tabular-nums">
+                  {score.toLocaleString()}
                 </div>
               </div>
             </div>
 
-            <div className="pt-2">
+            {history.length > 0 && (
+              <div className="space-y-1.5 pt-2">
+                <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
+                  Line recap
+                </h3>
+                <div className="max-h-60 overflow-y-auto divide-y divide-dashed divide-ink-line/20 border-t border-b border-ink-line/20">
+                  {history.map((entry) => (
+                    <div
+                      key={entry.stanzaIndex}
+                      className="py-2 flex items-baseline justify-between gap-3 text-sm"
+                    >
+                      <div className="flex items-baseline gap-2.5 min-w-0">
+                        <span className="font-mono text-[11px] text-ink-muted shrink-0 w-7">
+                          {String(entry.stanzaIndex + 1).padStart(2, "0")}.
+                        </span>
+                        <span
+                          className={`font-serif truncate ${
+                            entry.outcome === "completed"
+                              ? "text-ink"
+                              : "text-ink-muted italic"
+                          }`}
+                        >
+                          {entry.rawLineText || `Line ${entry.stanzaIndex + 1}`}
+                        </span>
+                      </div>
+                      <span
+                        className={`font-mono text-xs shrink-0 tabular-nums font-semibold ${
+                          entry.outcome === "completed"
+                            ? "text-forest"
+                            : "text-redpen"
+                        }`}
+                      >
+                        {entry.outcome === "completed"
+                          ? `+${entry.pointsEarned}`
+                          : "revealed"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-dashed border-ink-line/20">
               <button
                 type="button"
                 onClick={() => {
                   pauseAllAudio();
                   resetGame();
                 }}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-sm transition"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-[2px] bg-ink hover:bg-redpen text-paper-sheet font-mono font-semibold text-sm border border-ink-line shadow-paper-sm transition"
               >
                 <RotateCcw className="w-4 h-4" />
-                Back to Room Lobby
+                Back to tracklist
               </button>
+
+              <div className="font-mono text-xs">
+                {user ? (
+                  saveStatus === "saving" ? (
+                    <span className="text-ink-muted">Saving to logbook...</span>
+                  ) : saveStatus === "saved" ? (
+                    <Link
+                      href="/history"
+                      className="inline-flex items-center gap-1.5 text-forest font-semibold hover:underline"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Saved to logbook &rarr;
+                    </Link>
+                  ) : saveStatus === "error" ? (
+                    <div className="flex flex-wrap items-center gap-2 text-redpen">
+                      <span className="max-w-[260px] truncate" title={saveError || undefined}>
+                        Save failed: {saveError}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={persistCompletedRun}
+                        className="underline font-semibold hover:text-redpen-dark"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : null
+                ) : (
+                  <Link
+                    href={`/auth?next=${encodeURIComponent(currentRoomReturnPath)}`}
+                    className="text-bluepen hover:underline font-semibold"
+                  >
+                    Sign in to save progress &rarr;
+                  </Link>
+                )}
+              </div>
             </div>
           </div>
         )}

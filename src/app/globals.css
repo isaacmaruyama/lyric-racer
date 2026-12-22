@@ -3,11 +3,113 @@
 @tailwind utilities;
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 }
 
 body {
-  background-color: #09090b;
-  color: #f4f4f5;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background-color: #f3ede0;
+  color: #1f2430;
+  background-image: radial-gradient(rgba(44, 39, 33, 0.085) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Open loose-leaf notebook sheet with faint horizontal rules and a red margin line */
+.ruled-sheet {
+  background-color: #fffdf8;
+  background-image:
+    linear-gradient(to right, transparent 0, transparent 42px, rgba(200, 62, 43, 0.28) 42px, rgba(200, 62, 43, 0.28) 43.5px, transparent 43.5px),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 35px,
+      rgba(120, 152, 182, 0.22) 35px,
+      rgba(120, 152, 182, 0.22) 36px
+    );
+  background-position: 0 0, 0 12px;
+}
+
+@media (max-width: 640px) {
+  .ruled-sheet {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 35px,
+      rgba(120, 152, 182, 0.22) 35px,
+      rgba(120, 152, 182, 0.22) 36px
+    );
+  }
+}
+
+/* Subtle highlighter sweep behind text */
+.highlighter {
+  background: linear-gradient(104deg, rgba(246, 227, 142, 0) 0.9%, rgba(246, 227, 142, 0.85) 2.4%, rgba(246, 227, 142, 0.65) 5.8%, rgba(246, 227, 142, 0.82) 93%, rgba(246, 227, 142, 0.3) 96%, rgba(246, 227, 142, 0) 98%);
+  padding: 0 0.25em;
+  border-radius: 0.2em;
+}
+
+/* Tactile ink caret */
+@keyframes caret-blink {
+  0%, 48% { opacity: 1; }
+  52%, 100% { opacity: 0; }
+}
+
+.ink-caret {
+  animation: caret-blink 1s steps(1) infinite;
+}
+
+/* Analog paper volume slider */
+input[type="range"].paper-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  background: #2c2721;
+  border-radius: 999px;
+}
+
+input[type="range"].paper-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #c83e2b;
+  border: 1.5px solid #2c2721;
+  cursor: pointer;
+}
+
+input[type="range"].paper-slider::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #c83e2b;
+  border: 1.5px solid #2c2721;
+  cursor: pointer;
+}
+
+/* Small subtle tape strip decoration for cards */
+.masking-tape {
+  position: relative;
+}
+
+.masking-tape::before {
+  content: "";
+  position: absolute;
+  top: -9px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-1.5deg);
+  width: 68px;
+  height: 16px;
+  background-color: rgba(242, 231, 189, 0.72);
+  border-left: 1px dashed rgba(44, 39, 33, 0.14);
+  border-right: 1px dashed rgba(44, 39, 33, 0.14);
+  box-shadow: 0 1px 2px rgba(44, 39, 33, 0.08);
+  pointer-events: none;
+}
+
+/* Red grading-pen wavy underline for wrong letters */
+.typo-underline {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: #c83e2b;
+  text-underline-offset: 3px;
 }

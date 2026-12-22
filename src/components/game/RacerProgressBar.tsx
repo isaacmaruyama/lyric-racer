@@ -2,7 +2,6 @@
 
 import React from "react";
 import { RoomPlayer } from "@/lib/multiplayer/roomManager";
-import { Trophy, Zap, Bot, Crown } from "lucide-react";
 
 interface RacerProgressBarProps {
   players: RoomPlayer[];
@@ -16,64 +15,75 @@ export function RacerProgressBar({ players, localPlayerId }: RacerProgressBarPro
   });
 
   return (
-    <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-4 shadow-xl backdrop-blur-md">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-2">
-          <Trophy className="w-4 h-4 text-emerald-400" />
-          Live Stanza Race Lanes ({players.length} {players.length === 1 ? "Racer" : "Racers"})
+    <div className="bg-paper-sheet border border-ink-line rounded-sm shadow-paper-sm p-4">
+      <div className="flex items-baseline justify-between gap-3 pb-2.5 mb-3 border-b border-ink-line/15">
+        <h3 className="font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted font-semibold">
+          Score sheet &middot; {players.length}{" "}
+          {players.length === 1 ? "player" : "players"}
         </h3>
-        <span className="text-xs text-zinc-500">First to 100% wins the stanza</span>
+        <span className="font-mono text-[11px] text-ink-muted">
+          First to complete a line takes the points
+        </span>
       </div>
 
       <div className="space-y-3">
         {sortedPlayers.map((player) => {
           const isMe = player.id === localPlayerId;
+          const inkColor = player.avatarColor || (isMe ? "#c83e2b" : "#24558a");
+
           return (
-            <div key={player.id} className="space-y-1.5">
-              <div className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
+            <div key={player.id} className="space-y-1">
+              <div className="flex items-center justify-between gap-3 text-sm">
+                <div className="flex items-center gap-2 min-w-0">
                   <span
-                    className="w-3 h-3 rounded-full inline-block shrink-0"
-                    style={{ backgroundColor: player.avatarColor || "#1DB954" }}
+                    className="w-2.5 h-2.5 rounded-full inline-block shrink-0 border border-ink-line/60"
+                    style={{ backgroundColor: inkColor }}
                   />
-                  <span className={`font-medium ${isMe ? "text-emerald-400" : "text-zinc-200"}`}>
-                    {player.name} {isMe && "(You)"}
+                  <span
+                    className={`font-serif truncate ${
+                      isMe ? "font-bold text-ink" : "font-medium text-ink-soft"
+                    }`}
+                  >
+                    {player.name}
+                    {isMe && (
+                      <span className="ml-1.5 font-mono text-[11px] text-redpen font-normal">
+                        (you)
+                      </span>
+                    )}
                   </span>
+
                   {player.isHost && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/15 text-amber-300 rounded border border-amber-500/30">
-                      <Crown className="w-3 h-3" /> Host
+                    <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider text-marker-ochre border border-marker-ochre/45 bg-marker-soft/70 rounded-[2px]">
+                      host
                     </span>
                   )}
                   {player.isBot && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-purple-500/15 text-purple-300 rounded border border-purple-500/30">
-                      <Bot className="w-3 h-3" /> AI Rival
+                    <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider text-plum border border-plum/40 bg-plum-wash rounded-[2px]">
+                      bot
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-4 text-xs font-mono">
-                  <span className="text-zinc-400 flex items-center gap-1">
-                    <Zap className="w-3.5 h-3.5 text-amber-400" />
-                    <strong className="text-zinc-200">{player.wpm}</strong> WPM
+                <div className="flex items-center gap-4 font-mono text-xs tabular-nums shrink-0">
+                  <span className="text-ink-muted hidden sm:inline">
+                    <strong className="text-ink">{player.wpm}</strong> wpm
                   </span>
-                  <span className="text-emerald-400 font-semibold">
+                  <span className="text-ink font-semibold">
                     {player.score.toLocaleString()} pts
                   </span>
-                  <span className="w-10 text-right text-zinc-300 font-bold">
+                  <span className="w-9 text-right text-ink-soft font-bold">
                     {player.progressPercent}%
                   </span>
                 </div>
               </div>
 
-              {/* Race Track Lane */}
-              <div className="relative h-3 w-full bg-zinc-800/80 rounded-full overflow-hidden border border-zinc-700/50">
+              {/* Ink stroke progress track */}
+              <div className="relative h-2 w-full bg-paper-bg border border-ink-line/35 rounded-[2px] overflow-hidden">
                 <div
-                  className="h-full transition-all duration-150 ease-out rounded-full"
+                  className="h-full transition-all duration-150 ease-out"
                   style={{
-                    width: `${Math.max(2, player.progressPercent)}%`,
-                    background: isMe
-                      ? "linear-gradient(90deg, #10b981, #34d399)"
-                      : "linear-gradient(90deg, #8b5cf6, #c084fc)",
+                    width: `${Math.max(player.progressPercent > 0 ? 2 : 0, player.progressPercent)}%`,
+                    backgroundColor: inkColor,
                   }}
                 />
               </div>

@@ -48,7 +48,7 @@ export class SpotifyPlaybackController {
       if (!window.Spotify) return;
 
       this.player = new window.Spotify.Player({
-        name: "LyricRacer Web Arena",
+        name: "lyrquick Web Player",
         getOAuthToken: (cb) => {
           if (this.accessToken) cb(this.accessToken);
         },

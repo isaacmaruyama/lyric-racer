@@ -153,7 +153,7 @@ export async function fetchSyncedLyricsFromLrclib(params: {
   if (durationSeconds) searchParams.set("duration", String(Math.round(durationSeconds)));
 
   const headers = {
-    "User-Agent": "LyricRacerWebApp/1.0 (https://github.com/lyric-racer)",
+    "User-Agent": "lyrquick/1.0 (https://github.com/lyrquick)",
   };
 
   // Fetch iTunes audio preview stream in parallel

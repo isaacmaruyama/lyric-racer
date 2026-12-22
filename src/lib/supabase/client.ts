@@ -17,6 +17,11 @@ export function getSupabaseClient(): SupabaseClient | null {
 
   if (!supabaseInstance) {
     supabaseInstance = createClient(url, anonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
       realtime: {
         params: {
           eventsPerSecond: 20,

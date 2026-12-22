@@ -4,17 +4,14 @@ import React, { useEffect, useRef } from "react";
 import { useTypingStore } from "@/lib/typing/useTypingStore";
 import { normalizeUserInput } from "@/lib/typing/normalizer";
 import {
+  Check,
   Clock,
-  Flame,
-  Music,
-  PauseCircle,
-  PlayCircle,
-  FastForward,
-  CheckCircle2,
-  Lightbulb,
   Eye,
-  Zap,
-  Lock,
+  FastForward,
+  Lightbulb,
+  Pause,
+  Play,
+  Volume2,
 } from "lucide-react";
 
 interface TypingArenaProps {
@@ -50,7 +47,6 @@ export function TypingArena({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Keep input focused automatically as player advances from line to line
   useEffect(() => {
     if (phase === "playing_audio" || phase === "paused_for_stanza") {
       inputRef.current?.focus();
@@ -58,9 +54,8 @@ export function TypingArena({
   }, [phase, activeStanzaIndex]);
 
   const currentTypingStanza = stanzas[activeStanzaIndex];
-  const allLinesCompleted = resolvedStanzaIndices.length >= stanzas.length && stanzas.length > 0;
-
-  // How many lines the player has unlocked ahead of where the audio currently is
+  const allLinesCompleted =
+    resolvedStanzaIndices.length >= stanzas.length && stanzas.length > 0;
   const linesAheadCount = Math.max(0, activeStanzaIndex - audioStanzaIndex);
 
   const secondsUntilCurrentLinePause =
@@ -69,16 +64,17 @@ export function TypingArena({
       : null;
 
   const typedNormalized = normalizeUserInput(userInput);
-  const wordCount = targetNormalized ? targetNormalized.split(" ").filter(Boolean).length : 0;
+  const wordCount = targetNormalized
+    ? targetNormalized.split(" ").filter(Boolean).length
+    : 0;
 
-  // Slice recent unlocked lines above and upcoming lines below for a continuous rolling view
   const recentUnlockedStanzas = stanzas.slice(
-    Math.max(0, activeStanzaIndex - 2),
+    Math.max(0, activeStanzaIndex - 3),
     activeStanzaIndex
   );
   const upcomingFutureStanzas = stanzas.slice(
     activeStanzaIndex + 1,
-    activeStanzaIndex + 3
+    activeStanzaIndex + 4
   );
 
   return (
@@ -86,9 +82,9 @@ export function TypingArena({
       onClick={() => {
         inputRef.current?.focus();
       }}
-      className="relative bg-zinc-900/95 border border-zinc-800 rounded-3xl p-6 md:p-8 shadow-2xl overflow-hidden cursor-text space-y-6"
+      className="ruled-sheet relative border border-ink-line rounded-sm shadow-paper p-5 sm:p-8 sm:pl-16 cursor-text space-y-6"
     >
-      {/* Hidden Input always active during gameplay so typing never stops between lines */}
+      {/* Hidden input keeps typing seamless line to line */}
       <input
         ref={inputRef}
         type="text"
@@ -103,83 +99,81 @@ export function TypingArena({
         className="sr-only"
       />
 
-      {/* Top Status & Metrics Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-zinc-800/80">
-        <div className="flex flex-wrap items-center gap-3">
+      {/* Top margin strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-ink-line/20">
+        <div className="flex flex-wrap items-center gap-2.5">
           {phase === "paused_for_stanza" ? (
-            <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
-              <PauseCircle className="w-4 h-4" />
-              Audio Paused — Type Line #{activeStanzaIndex + 1} to Resume!
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider bg-redpen-wash text-redpen border border-redpen/60 rounded-[2px]">
+              <Pause className="w-3 h-3 fill-current" />
+              Paused &middot; write line {activeStanzaIndex + 1}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-              <PlayCircle className="w-4 h-4" />
-              Seamless Playback Active
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider bg-forest-wash text-forest border border-forest/50 rounded-[2px]">
+              <Play className="w-3 h-3 fill-current" />
+              Playing
             </span>
           )}
 
           {linesAheadCount > 0 && phase === "playing_audio" && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-              <Zap className="w-3.5 h-3.5 text-purple-400" />
-              +{linesAheadCount} {linesAheadCount === 1 ? "Line" : "Lines"} Ahead of Music
+            <span className="px-2 py-0.5 font-mono text-[11px] font-semibold bg-marker-soft text-ink border border-marker-ochre/40 rounded-[2px]">
+              +{linesAheadCount} ahead
             </span>
           )}
 
-          <span className="text-xs text-zinc-400 font-mono">
-            Unlocked {resolvedStanzaIndices.length} / {stanzas.length} Lines
+          <span className="font-mono text-xs text-ink-muted tabular-nums">
+            {resolvedStanzaIndices.length}/{stanzas.length} lines
           </span>
         </div>
 
-        {/* Live Player Metrics */}
-        <div className="flex items-center gap-5 font-mono text-sm">
-          <div className="flex items-center gap-1.5">
-            <Flame className="w-4 h-4 text-orange-400" />
-            <span className="text-zinc-400">Streak:</span>
-            <strong className="text-white">{streak}x</strong>
-          </div>
-          <div>
-            <span className="text-zinc-400">Acc: </span>
-            <strong className="text-zinc-200">{accuracyPercent}%</strong>
-          </div>
-          <div>
-            <span className="text-zinc-400">Score: </span>
-            <strong className="text-amber-400">{score.toLocaleString()}</strong>
-          </div>
+        <div className="flex items-center gap-4 font-mono text-xs tabular-nums">
+          <span className="text-ink-muted">
+            streak <strong className="text-ink">{streak}x</strong>
+          </span>
+          <span className="text-ink-muted">
+            acc <strong className="text-ink">{accuracyPercent}%</strong>
+          </span>
+          <span className="text-ink-muted">
+            score{" "}
+            <strong className="text-redpen font-bold">
+              {score.toLocaleString()}
+            </strong>
+          </span>
         </div>
       </div>
 
-      {/* Continuous Rolling Line Stream */}
+      {/* Continuous lyric sheet */}
       <div className="space-y-4">
-        {/* 1. Recently Unlocked Lines Above */}
+        {/* Recently unlocked lines */}
         {recentUnlockedStanzas.length > 0 && (
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {recentUnlockedStanzas.map((stanza) => {
               const isCurrentlySinging =
                 phase === "playing_audio" && stanza.index === audioStanzaIndex;
               return (
                 <div
                   key={stanza.index}
-                  className={`flex items-center justify-between px-4 py-2.5 rounded-2xl border transition ${
+                  className={`flex items-baseline justify-between gap-3 py-1.5 px-2.5 rounded-[2px] transition ${
                     isCurrentlySinging
-                      ? "bg-emerald-500/15 border-emerald-500/40 text-white"
-                      : "bg-zinc-950/50 border-zinc-800/70 text-zinc-400"
+                      ? "bg-marker-soft/80 text-ink"
+                      : "text-ink-soft/80"
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span className="text-xs font-mono text-zinc-500">
-                      #{stanza.index + 1}
+                  <div className="flex items-baseline gap-2.5 min-w-0">
+                    <span className="font-mono text-[11px] text-ink-muted shrink-0 w-7">
+                      {String(stanza.index + 1).padStart(2, "0")}.
                     </span>
-                    <span className="text-base md:text-lg font-semibold">
+                    <span className="font-serif text-base sm:text-lg leading-snug">
                       {stanza.rawDisplayLines.join(" ")}
                     </span>
                   </div>
 
-                  {isCurrentlySinging && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300">
-                      <Music className="w-3 h-3 animate-bounce" />
-                      Now Singing
+                  {isCurrentlySinging ? (
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-forest font-bold shrink-0">
+                      <Volume2 className="w-3 h-3" />
+                      singing
                     </span>
+                  ) : (
+                    <Check className="w-3.5 h-3.5 text-forest/70 shrink-0" />
                   )}
                 </div>
               );
@@ -187,35 +181,35 @@ export function TypingArena({
           </div>
         )}
 
-        {/* 2. Active Line Being Typed Right Now */}
+        {/* Active masked line */}
         {!allLinesCompleted && currentTypingStanza ? (
           <div
-            className={`p-6 rounded-2xl bg-zinc-950 border-2 shadow-inner space-y-4 transition-colors ${
+            className={`relative p-5 sm:p-6 bg-paper-sheet/95 border-2 rounded-[2px] space-y-4 transition-colors ${
               phase === "paused_for_stanza"
-                ? "border-amber-500/60"
-                : "border-emerald-500/50"
+                ? "border-redpen shadow-[3px_3px_0px_#c83e2b]"
+                : "border-ink-line shadow-paper-sm"
             }`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded-md text-xs font-mono font-bold bg-zinc-800 text-zinc-200">
-                  Line #{activeStanzaIndex + 1}
+            {/* Meta row above the blanks */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-dashed border-ink-line/20">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                <span className="font-bold text-ink">
+                  Line {String(activeStanzaIndex + 1).padStart(2, "0")}
                 </span>
-                <span className="text-xs text-zinc-400">
-                  {wordCount} {wordCount === 1 ? "word" : "words"} •{" "}
-                  {targetNormalized.length} letters • Type from memory to advance
-                  automatically!
+                <span className="text-ink-muted">
+                  &middot; {wordCount} {wordCount === 1 ? "word" : "words"} (
+                  {targetNormalized.length} chars)
                 </span>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
                 {phase === "playing_audio" &&
                   secondsUntilCurrentLinePause !== null &&
                   secondsUntilCurrentLinePause > 0 && (
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono text-zinc-400">
-                        Audio reaches this line in{" "}
-                        <strong className="text-emerald-400">
+                    <>
+                      <span className="font-mono text-xs text-ink-muted tabular-nums">
+                        vocal in{" "}
+                        <strong className="text-ink">
                           {secondsUntilCurrentLinePause}s
                         </strong>
                       </span>
@@ -226,57 +220,74 @@ export function TypingArena({
                             e.stopPropagation();
                             onSkipToNextChallenge();
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-emerald-400 text-xs font-semibold border border-zinc-700 transition"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 font-mono text-[11px] font-semibold text-bluepen border border-bluepen/40 bg-bluepen-wash/60 rounded-[2px] hover:bg-bluepen-wash transition"
                         >
                           <FastForward className="w-3 h-3" />
-                          Skip Wait
+                          Skip wait
                         </button>
                       )}
-                    </div>
+                    </>
                   )}
 
                 {phase === "paused_for_stanza" && (
                   <div
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-xl font-mono text-sm font-bold border ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 font-mono text-sm font-bold rounded-[2px] border tabular-nums ${
                       countdownRemainingSec <= 5
-                        ? "bg-rose-500/20 text-rose-400 border-rose-500/40 animate-bounce"
-                        : "bg-zinc-900 text-amber-300 border-zinc-700"
+                        ? "bg-redpen text-paper-sheet border-redpen-dark animate-pulse"
+                        : "bg-marker-soft text-redpen border-redpen/50"
                     }`}
                   >
-                    <Clock className="w-4 h-4" />
+                    <Clock className="w-3.5 h-3.5" />
                     {countdownRemainingSec}s
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Masked Blank-Fill Character Slots */}
-            <div className="font-mono text-2xl md:text-3xl leading-relaxed tracking-wider select-none break-words py-2">
+            {/* Handwritten blank-fill character slots */}
+            <div className="font-mono text-xl sm:text-2xl md:text-[26px] leading-[1.8] tracking-wide select-none break-words py-1">
               {targetNormalized.split("").map((targetChar, idx) => {
                 const status = charStatuses[idx];
                 const isCursor = idx === cursorIndex;
                 const isSpace = targetChar === " ";
 
-                let displayChar = isSpace ? " " : "_";
-                let colorClass = isSpace ? "mx-1.5" : "text-zinc-600";
+                if (isSpace) {
+                  return (
+                    <span
+                      key={idx}
+                      className={`relative inline-block w-3 sm:w-4 align-bottom ${
+                        status === "correct"
+                          ? "border-b-2 border-transparent"
+                          : ""
+                      } ${isCursor ? "border-l-2 border-bluepen ink-caret" : ""}`}
+                    >
+                      &nbsp;
+                    </span>
+                  );
+                }
+
+                let displayChar = "\u00A0";
+                let slotClasses =
+                  "border-b-2 border-ink-line/35 text-transparent";
 
                 if (status === "correct") {
                   displayChar = targetChar;
-                  colorClass = isSpace
-                    ? "mx-1.5 bg-emerald-500/20"
-                    : "text-emerald-400 bg-emerald-500/15 font-bold";
+                  slotClasses =
+                    "border-b-2 border-forest/55 text-forest font-bold";
                 } else if (status === "incorrect") {
                   const userWrongChar = typedNormalized[idx] || "?";
-                  displayChar = userWrongChar === " " ? "_" : userWrongChar;
-                  colorClass =
-                    "text-rose-400 bg-rose-500/30 underline decoration-rose-400 font-bold";
+                  displayChar = userWrongChar === " " ? "\u00B7" : userWrongChar;
+                  slotClasses =
+                    "border-b-2 border-redpen bg-redpen-wash text-redpen font-bold typo-underline";
                 }
 
                 return (
                   <span
                     key={idx}
-                    className={`relative inline-block whitespace-pre rounded px-[2px] transition-colors ${colorClass} ${
-                      isCursor ? "border-l-2 border-emerald-400 animate-pulse" : ""
+                    className={`relative inline-block min-w-[0.72em] text-center mx-[1px] px-[1px] leading-tight transition-colors ${slotClasses} ${
+                      isCursor
+                        ? "border-l-2 border-l-bluepen -ml-[1px] bg-marker-soft/50"
+                        : ""
                     }`}
                   >
                     {displayChar}
@@ -285,9 +296,9 @@ export function TypingArena({
               })}
             </div>
 
-            {/* Hint & Skip Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-900">
-              <div className="flex items-center gap-2.5">
+            {/* Bottom action notes */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-dashed border-ink-line/20">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -295,10 +306,10 @@ export function TypingArena({
                     onHintWord();
                     inputRef.current?.focus();
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 font-mono text-xs font-semibold text-bluepen bg-paper-bg border border-ink-line/40 rounded-[2px] hover:bg-bluepen-wash hover:border-bluepen transition"
                 >
                   <Lightbulb className="w-3.5 h-3.5" />
-                  Hint: Reveal Next Word (-60 pts)
+                  Hint word (-60)
                 </button>
 
                 <button
@@ -308,61 +319,53 @@ export function TypingArena({
                     onGiveUpLine();
                     inputRef.current?.focus();
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 font-mono text-xs font-semibold text-ink-soft bg-paper-bg border border-ink-line/40 rounded-[2px] hover:bg-redpen-wash hover:text-redpen hover:border-redpen/60 transition"
                 >
                   <Eye className="w-3.5 h-3.5" />
-                  Reveal & Advance to Next Line
+                  Reveal line
                 </button>
               </div>
 
-              <span className="font-mono text-xs text-emerald-400 font-semibold">
-                {progressPercent}% of Line #{activeStanzaIndex + 1}
-              </span>
+              <div className="flex items-center gap-3 font-mono text-[11px] text-ink-muted tabular-nums">
+                <span className="hidden sm:inline">Click sheet &amp; start typing</span>
+                <span className="font-bold text-ink">{progressPercent}%</span>
+              </div>
             </div>
           </div>
         ) : (
-          <div className="p-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-center space-y-2">
-            <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-            <h3 className="text-xl font-bold text-white">
-              All Lyric Lines Unlocked!
+          <div className="p-6 bg-forest-wash border border-forest/50 rounded-[2px] text-center space-y-1.5">
+            <Check className="w-7 h-7 text-forest mx-auto" />
+            <h3 className="font-serif text-xl font-bold text-ink">
+              Every line unlocked!
             </h3>
-            <p className="text-xs text-zinc-300">
-              Enjoy the rest of the track playback!
+            <p className="text-sm text-ink-soft">
+              Sit back and listen through the rest of the track.
             </p>
           </div>
         )}
 
-        {/* 3. Upcoming Future Masked Lines Below */}
+        {/* Upcoming masked lines preview */}
         {upcomingFutureStanzas.length > 0 && (
-          <div className="space-y-2 pt-1">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5 px-1">
-              <Lock className="w-3 h-3" />
-              Up Next (Auto-advances as soon as you finish Line #{activeStanzaIndex + 1})
-            </div>
+          <div className="space-y-1.5 pt-1">
             {upcomingFutureStanzas.map((stanza) => {
-              const maskedPreview = stanza.combinedNormalizedText
-                .split("")
-                .map((c) => (c === " " ? "  " : "_"))
-                .join("");
               const words = stanza.combinedNormalizedText
                 .split(" ")
-                .filter(Boolean).length;
-
+                .filter(Boolean);
               return (
                 <div
                   key={stanza.index}
-                  className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-zinc-950/40 border border-zinc-800/50 text-zinc-500"
+                  className="flex items-baseline justify-between gap-3 py-1.5 px-2.5 text-ink-faint"
                 >
-                  <div className="flex items-center gap-3 overflow-hidden">
-                    <span className="text-xs font-mono text-zinc-600 shrink-0">
-                      #{stanza.index + 1}
+                  <div className="flex items-baseline gap-2.5 overflow-hidden">
+                    <span className="font-mono text-[11px] shrink-0 w-7">
+                      {String(stanza.index + 1).padStart(2, "0")}.
                     </span>
-                    <span className="font-mono text-sm tracking-widest truncate">
-                      {maskedPreview}
+                    <span className="font-mono text-sm truncate tracking-wider">
+                      {words.map((w) => "_".repeat(Math.min(w.length, 8))).join(" ")}
                     </span>
                   </div>
-                  <span className="text-xs font-mono text-zinc-600 shrink-0 ml-3">
-                    {words} {words === 1 ? "word" : "words"}
+                  <span className="font-mono text-[11px] shrink-0 tabular-nums">
+                    {words.length}w
                   </span>
                 </div>
               );

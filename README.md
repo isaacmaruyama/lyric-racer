@@ -1,4 +1,4 @@
-# LyricRacer — Multiplayer Spotify & LRCLIB Stanza Typing Game
+# lyrquick — Pen & Paper Lyric Recall Game
 
 A real-time multiplayer music lyrics typing battle built with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, **Zustand**, **Spotify Web Playback SDK**, **LRCLIB API**, and **Supabase Realtime**.
 
@@ -28,7 +28,10 @@ A real-time multiplayer music lyrics typing battle built with **Next.js (App Rou
    npm run dev
    ```
 
-4. **Run unit tests**:
+4. **Optional — Enable Saved Progress & Accounts**:
+   Run [`supabase/schema.sql`](supabase/schema.sql) in your Supabase project's **SQL Editor** to create the `profiles` and `game_runs` tables with Row Level Security. Players can then sign in at `/auth` and review their history at `/history`.
+
+5. **Run unit tests**:
    ```bash
    npm test
    ```

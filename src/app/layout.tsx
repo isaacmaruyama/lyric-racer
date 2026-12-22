@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "LyricRacer — Multiplayer Spotify & LRCLIB Typing Battle",
+  title: "lyrquick — lyric memory & typing game",
   description:
-    "Real-time multiplayer music lyrics typing game powered by Spotify Web Playback SDK, LRCLIB synced lyrics, Zustand, and Supabase Realtime.",
+    "Write the next line before the music catches up. A pen-and-paper multiplayer lyric recall game synced with Spotify and LRCLIB.",
 };
 
 export default function RootLayout({
@@ -13,8 +13,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
-      <body className="antialiased selection:bg-emerald-500 selection:text-zinc-950">
+    <html lang="en">
+      <body className="antialiased text-ink selection:bg-marker selection:text-ink font-sans">
         {children}
       </body>
     </html>

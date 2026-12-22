@@ -235,7 +235,7 @@ export class MultiplayerRoomManager {
       progressPercent: 0,
       wpm: 58,
       score: 0,
-      avatarColor: "#a855f7",
+      avatarColor: "#6d3c7a",
     };
     this.playersMap.set(bot.id, bot);
     this.emitPlayersList();
