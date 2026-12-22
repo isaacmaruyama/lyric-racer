@@ -40,11 +40,14 @@ body {
   }
 }
 
-/* Subtle highlighter sweep behind text */
+/* Subtle highlighter sweep behind text without widening word spacing */
 .highlighter {
-  background: linear-gradient(104deg, rgba(246, 227, 142, 0) 0.9%, rgba(246, 227, 142, 0.85) 2.4%, rgba(246, 227, 142, 0.65) 5.8%, rgba(246, 227, 142, 0.82) 93%, rgba(246, 227, 142, 0.3) 96%, rgba(246, 227, 142, 0) 98%);
-  padding: 0 0.25em;
-  border-radius: 0.2em;
+  background: linear-gradient(104deg, rgba(246, 227, 142, 0.25) 0%, rgba(246, 227, 142, 0.85) 3%, rgba(246, 227, 142, 0.65) 12%, rgba(246, 227, 142, 0.82) 92%, rgba(246, 227, 142, 0.25) 100%);
+  padding: 0 0.08em;
+  margin: 0 -0.08em;
+  border-radius: 0.15em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 /* Tactile ink caret */

@@ -1,30 +1,63 @@
+import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSpotifyRedirectUri } from "@/lib/spotify/redirectUri";
+
+function sanitizeReturnTo(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//")) {
+    return "/";
+  }
+  return raw;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
 
 export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
   const error = request.nextUrl.searchParams.get("error");
   const stateParam = request.nextUrl.searchParams.get("state");
+  const expectedNonce = request.cookies.get("spotify_oauth_state")?.value || "";
 
   const { origin: defaultOrigin, redirectUri } = resolveSpotifyRedirectUri(request);
 
   let returnTo = "/";
+  let receivedNonce = "";
   if (stateParam) {
     try {
       const decoded = JSON.parse(
         Buffer.from(stateParam, "base64url").toString("utf-8")
       );
-      if (typeof decoded.returnTo === "string" && decoded.returnTo.startsWith("/")) {
-        returnTo = decoded.returnTo;
+      returnTo = sanitizeReturnTo(decoded?.returnTo);
+      if (typeof decoded?.nonce === "string") {
+        receivedNonce = decoded.nonce;
       }
     } catch {
       // ignore invalid state JSON
     }
   }
 
+  const clearStateCookie = (res: NextResponse) => {
+    res.cookies.delete("spotify_oauth_state");
+    return res;
+  };
+
+  if (!expectedNonce || !receivedNonce || !safeEqual(expectedNonce, receivedNonce)) {
+    return clearStateCookie(
+      NextResponse.redirect(
+        `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=invalid_state`
+      )
+    );
+  }
+
   if (error || !code) {
-    return NextResponse.redirect(
-      `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=${encodeURIComponent(error || "missing_code")}`
+    return clearStateCookie(
+      NextResponse.redirect(
+        `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=${encodeURIComponent(error || "missing_code")}`
+      )
     );
   }
 
@@ -47,8 +80,10 @@ export async function GET(request: NextRequest) {
     });
 
     if (!tokenRes.ok) {
-      return NextResponse.redirect(
-        `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=token_exchange_failed`
+      return clearStateCookie(
+        NextResponse.redirect(
+          `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=token_exchange_failed`
+        )
       );
     }
 
@@ -76,11 +111,13 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    return response;
+    return clearStateCookie(response);
   } catch (err) {
     console.error("Spotify callback error:", err);
-    return NextResponse.redirect(
-      `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=server_error`
+    return clearStateCookie(
+      NextResponse.redirect(
+        `${defaultOrigin}${returnTo}${returnTo.includes("?") ? "&" : "?"}spotify_error=server_error`
+      )
     );
   }
 }

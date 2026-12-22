@@ -22,7 +22,7 @@ export function RacerProgressBar({ players, localPlayerId }: RacerProgressBarPro
           {players.length === 1 ? "player" : "players"}
         </h3>
         <span className="font-mono text-[11px] text-ink-muted">
-          First to complete a line takes the points
+          Song progress &amp; score
         </span>
       </div>
 
@@ -55,11 +55,6 @@ export function RacerProgressBar({ players, localPlayerId }: RacerProgressBarPro
                   {player.isHost && (
                     <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider text-marker-ochre border border-marker-ochre/45 bg-marker-soft/70 rounded-[2px]">
                       host
-                    </span>
-                  )}
-                  {player.isBot && (
-                    <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider text-plum border border-plum/40 bg-plum-wash rounded-[2px]">
-                      bot
                     </span>
                   )}
                 </div>

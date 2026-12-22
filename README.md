@@ -6,7 +6,7 @@ A real-time multiplayer music lyrics typing battle built with **Next.js (App Rou
 1. **Synchronized Audio Playback**: Players join a room and listen to a track together.
 2. **Dynamic Stanza Pause**: When the song reaches a designated challenge stanza, playback automatically pauses across all connected players and a countdown timer begins.
 3. **Full Stanza Race**: Players race head-to-head to type the entire masked stanza. Input matching is **lenient** (case- and punctuation-insensitive) with Monkeytype-style character coloring and live WPM metrics.
-4. **Live Opponent Lanes**: Opponent typing progress bars update in real time via **Supabase Realtime** (with automatic fallback to browser `BroadcastChannel` for zero-config multi-tab local testing, plus optional AI Bot rivals).
+4. **Live Opponent Lanes**: Opponent typing progress bars update in real time via **Supabase Realtime** (with automatic fallback to browser `BroadcastChannel` for zero-config multi-tab local testing).
 
 ## Quick Start
 

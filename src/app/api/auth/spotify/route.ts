@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { resolveSpotifyRedirectUri } from "@/lib/spotify/redirectUri";
 
@@ -8,6 +9,13 @@ const SPOTIFY_SCOPES = [
   "user-modify-playback-state",
   "user-read-playback-state",
 ].join(" ");
+
+function sanitizeReturnTo(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
+    return "/";
+  }
+  return raw;
+}
 
 export async function GET(request: NextRequest) {
   const clientId = process.env.NEXT_PUBLIC_SPOTIFY_CLIENT_ID;
@@ -24,12 +32,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const returnTo = request.nextUrl.searchParams.get("returnTo") || "/";
+  const returnTo = sanitizeReturnTo(request.nextUrl.searchParams.get("returnTo"));
+  const nonce = randomBytes(16).toString("base64url");
   const statePayload = Buffer.from(
-    JSON.stringify({
-      nonce: Math.random().toString(36).substring(2, 10),
-      returnTo,
-    })
+    JSON.stringify({ nonce, returnTo })
   ).toString("base64url");
 
   const params = new URLSearchParams({
@@ -40,7 +46,17 @@ export async function GET(request: NextRequest) {
     state: statePayload,
   });
 
-  return NextResponse.redirect(
+  const response = NextResponse.redirect(
     `https://accounts.spotify.com/authorize?${params.toString()}`
   );
+
+  response.cookies.set("spotify_oauth_state", nonce, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    maxAge: 600,
+    path: "/",
+  });
+
+  return response;
 }

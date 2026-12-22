@@ -153,9 +153,9 @@ export class SpotifyPlaybackController {
     try {
       await this.unlockBrowserAudio();
 
-      // Always resolve the market-playable URI if fallbackSearch is provided
+      // Respect an explicitly chosen track URI first; only search if missing
       let targetUri = spotifyUri;
-      if (fallbackSearch?.trackName && fallbackSearch?.artistName) {
+      if (!targetUri && fallbackSearch?.trackName && fallbackSearch?.artistName) {
         const marketUri = await this.resolvePlayableTrackUri(
           fallbackSearch.trackName,
           fallbackSearch.artistName
@@ -202,6 +202,17 @@ export class SpotifyPlaybackController {
         });
         await new Promise((r) => setTimeout(r, 400));
         res = await sendPlayRequest(targetUri);
+
+        // If the specific URI still fails (e.g. region-locked preset), try resolving a market-playable version
+        if (!res.ok && fallbackSearch?.trackName && fallbackSearch?.artistName) {
+          const marketUri = await this.resolvePlayableTrackUri(
+            fallbackSearch.trackName,
+            fallbackSearch.artistName
+          );
+          if (marketUri && marketUri !== targetUri) {
+            res = await sendPlayRequest(marketUri);
+          }
+        }
       }
 
       if (!res.ok) {

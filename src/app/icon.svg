@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Tiny offset ink shadow -->
+  <rect x="7" y="7" width="53" height="53" rx="6" fill="#2c2721" />
+  <!-- Ivory paper tile -->
+  <rect x="4" y="4" width="53" height="53" rx="6" fill="#fffdf8" stroke="#2c2721" stroke-width="3" />
+  <!-- Subtle notebook / staff rules -->
+  <line x1="8" y1="20" x2="53" y2="20" stroke="#cfdae4" stroke-width="2" />
+  <line x1="8" y1="31" x2="53" y2="31" stroke="#cfdae4" stroke-width="2" />
+  <line x1="8" y1="42" x2="53" y2="42" stroke="#cfdae4" stroke-width="2" />
+  <!-- Vermilion ink beamed eighth notes -->
+  <g fill="#c83e2b" stroke="#2c2721" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M24 41V18.5l20-5v22.5h-4V19.6l-12 3V41z" />
+    <ellipse cx="19.5" cy="41.5" rx="6.5" ry="5" transform="rotate(-18 19.5 41.5)" />
+    <ellipse cx="39.5" cy="36.5" rx="6.5" ry="5" transform="rotate(-18 39.5 36.5)" />
+  </g>
+</svg>

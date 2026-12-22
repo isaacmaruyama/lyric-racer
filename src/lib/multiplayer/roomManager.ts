@@ -1,28 +1,34 @@
-import { RealtimeChannel } from "@supabase/supabase-js";
+import { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseClient } from "../supabase/client";
 
 export interface RoomPlayer {
   id: string;
   name: string;
   isHost: boolean;
-  isBot?: boolean;
   progressPercent: number;
   wpm: number;
   score: number;
   avatarColor: string;
 }
 
+export interface TrackSelectedPayload {
+  trackName: string;
+  artistName: string;
+  albumName?: string;
+  albumArtUrl: string;
+  spotifyUri: string;
+  durationSeconds: number;
+}
+
 export type RoomBroadcastEvent =
   | {
       type: "TRACK_SELECTED";
       senderId: string;
-      payload: {
-        trackName: string;
-        artistName: string;
-        albumArtUrl: string;
-        spotifyUri: string;
-        durationSeconds: number;
-      };
+      payload: TrackSelectedPayload;
+    }
+  | {
+      type: "REQUEST_STATE";
+      senderId: string;
     }
   | {
       type: "START_MATCH";
@@ -30,9 +36,8 @@ export type RoomBroadcastEvent =
       payload: { startedAt: number };
     }
   | {
-      type: "PAUSE_RACE";
+      type: "RESET_MATCH";
       senderId: string;
-      payload: { stanzaIndex: number };
     }
   | {
       type: "PROGRESS_UPDATE";
@@ -46,29 +51,30 @@ export type RoomBroadcastEvent =
       };
     }
   | {
-      type: "STANZA_RESOLVED";
-      senderId: string;
-      payload: {
-        stanzaIndex: number;
-        winnerId: string;
-        winnerName: string;
-        wpm: number;
-      };
-    }
-  | {
       type: "PLAYER_JOINED";
       senderId: string;
       payload: { player: RoomPlayer };
     };
 
+const PROGRESS_THROTTLE_MS = 150;
+
 export class MultiplayerRoomManager {
   private roomCode: string;
   private localPlayer: RoomPlayer;
+  private supabaseClient: SupabaseClient | null = null;
   private supabaseChannel: RealtimeChannel | null = null;
   private localBroadcast: BroadcastChannel | null = null;
+  private isSubscribed = false;
   private onEventCallback: (event: RoomBroadcastEvent) => void;
   private onPlayersChangeCallback: (players: RoomPlayer[]) => void;
   private playersMap: Map<string, RoomPlayer> = new Map();
+  private lastProgressSentAt = 0;
+  private pendingProgressTimer: ReturnType<typeof setTimeout> | null = null;
+  private queuedProgressPayload: {
+    progressPercent: number;
+    wpm: number;
+    score: number;
+  } | null = null;
 
   constructor(params: {
     roomCode: string;
@@ -86,17 +92,8 @@ export class MultiplayerRoomManager {
   public connect(): { mode: "supabase" | "local_broadcast" } {
     const supabase = getSupabaseClient();
 
-    // Always enable cross-tab BroadcastChannel for instant zero-config local multi-tab testing
-    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-      this.localBroadcast = new BroadcastChannel(`lyric_racer_room_${this.roomCode}`);
-      this.localBroadcast.onmessage = (msgEvent) => {
-        const event = msgEvent.data as RoomBroadcastEvent;
-        if (!event || event.senderId === this.localPlayer.id) return;
-        this.handleIncomingEvent(event);
-      };
-    }
-
     if (supabase) {
+      this.supabaseClient = supabase;
       this.supabaseChannel = supabase.channel(`room:${this.roomCode}`, {
         config: {
           presence: { key: this.localPlayer.id },
@@ -108,56 +105,96 @@ export class MultiplayerRoomManager {
         .on("presence", { event: "sync" }, () => {
           if (!this.supabaseChannel) return;
           const presenceState = this.supabaseChannel.presenceState<RoomPlayer>();
+          const activeIds = new Set<string>([this.localPlayer.id]);
+
           Object.values(presenceState).forEach((presences) => {
             presences.forEach((p) => {
+              if (!p?.id) return;
+              activeIds.add(p.id);
               const existing = this.playersMap.get(p.id);
-              this.playersMap.set(p.id, {
-                ...p,
-                progressPercent: existing?.progressPercent ?? p.progressPercent ?? 0,
-                wpm: existing?.wpm ?? p.wpm ?? 0,
-                score: existing?.score ?? p.score ?? 0,
-              });
+              if (p.id === this.localPlayer.id) {
+                this.playersMap.set(p.id, this.localPlayer);
+              } else {
+                this.playersMap.set(p.id, {
+                  ...p,
+                  name: p.name || existing?.name || "Player",
+                  progressPercent: existing?.progressPercent ?? p.progressPercent ?? 0,
+                  wpm: existing?.wpm ?? p.wpm ?? 0,
+                  score: existing?.score ?? p.score ?? 0,
+                });
+              }
             });
           });
+
+          // Remove players who have disconnected / closed their tab
+          Array.from(this.playersMap.keys()).forEach((playerId) => {
+            if (!activeIds.has(playerId)) {
+              this.playersMap.delete(playerId);
+            }
+          });
+
           this.emitPlayersList();
         })
         .on("broadcast", { event: "game_event" }, ({ payload }) => {
           const event = payload as RoomBroadcastEvent;
-          if (event.senderId === this.localPlayer.id) return;
+          if (!event || event.senderId === this.localPlayer.id) return;
           this.handleIncomingEvent(event);
         })
         .subscribe(async (status) => {
           if (status === "SUBSCRIBED" && this.supabaseChannel) {
+            this.isSubscribed = true;
             await this.supabaseChannel.track(this.localPlayer);
+            // Ask existing peers (host) for the currently selected song once connected
+            this.broadcast({
+              type: "REQUEST_STATE",
+              senderId: this.localPlayer.id,
+            });
+          } else if (status === "CLOSED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            this.isSubscribed = false;
           }
         });
+
+      this.emitPlayersList();
+      return { mode: "supabase" };
+    }
+
+    // Fallback: cross-tab BroadcastChannel ONLY when Supabase isn't configured (avoids duplicate events)
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      this.localBroadcast = new BroadcastChannel(`lyrquick_room_${this.roomCode}`);
+      this.localBroadcast.onmessage = (msgEvent) => {
+        const event = msgEvent.data as RoomBroadcastEvent;
+        if (!event || event.senderId === this.localPlayer.id) return;
+        this.handleIncomingEvent(event);
+      };
 
       this.broadcast({
         type: "PLAYER_JOINED",
         senderId: this.localPlayer.id,
         payload: { player: this.localPlayer },
       });
-      this.emitPlayersList();
-      return { mode: "supabase" };
+      this.broadcast({
+        type: "REQUEST_STATE",
+        senderId: this.localPlayer.id,
+      });
     }
 
-    // Announce presence on local BroadcastChannel
-    this.broadcast({
-      type: "PLAYER_JOINED",
-      senderId: this.localPlayer.id,
-      payload: { player: this.localPlayer },
-    });
     this.emitPlayersList();
     return { mode: "local_broadcast" };
   }
 
   private handleIncomingEvent(event: RoomBroadcastEvent) {
     if (event.type === "PLAYER_JOINED") {
-      const isNew = !this.playersMap.has(event.payload.player.id);
-      this.playersMap.set(event.payload.player.id, event.payload.player);
+      const incoming = event.payload.player;
+      const existing = this.playersMap.get(incoming.id);
+      const isNew = !existing;
+      this.playersMap.set(incoming.id, {
+        ...incoming,
+        progressPercent: existing?.progressPercent ?? incoming.progressPercent ?? 0,
+        wpm: existing?.wpm ?? incoming.wpm ?? 0,
+        score: existing?.score ?? incoming.score ?? 0,
+      });
       this.emitPlayersList();
-      // Echo back our presence so the newly joined peer discovers us too
-      if (isNew) {
+      if (isNew || existing?.name !== incoming.name) {
         this.broadcast({
           type: "PLAYER_JOINED",
           senderId: this.localPlayer.id,
@@ -168,35 +205,70 @@ export class MultiplayerRoomManager {
     }
 
     if (event.type === "PROGRESS_UPDATE") {
-      const target = this.playersMap.get(event.payload.playerId);
+      const { playerId, playerName, progressPercent, wpm, score } = event.payload;
+      const target = this.playersMap.get(playerId);
       if (target) {
-        this.playersMap.set(event.payload.playerId, {
+        this.playersMap.set(playerId, {
           ...target,
-          progressPercent: event.payload.progressPercent,
-          wpm: event.payload.wpm,
-          score: event.payload.score,
+          name: playerName || target.name,
+          progressPercent,
+          wpm,
+          score,
         });
-        this.emitPlayersList();
+      } else {
+        this.playersMap.set(playerId, {
+          id: playerId,
+          name: playerName || "Player",
+          isHost: false,
+          progressPercent,
+          wpm,
+          score,
+          avatarColor: "#24558a",
+        });
       }
+      this.emitPlayersList();
+      return;
     }
 
     this.onEventCallback(event);
   }
 
   public broadcast(event: RoomBroadcastEvent): void {
-    if (this.supabaseChannel) {
+    if (this.supabaseChannel && this.isSubscribed) {
       this.supabaseChannel.send({
         type: "broadcast",
         event: "game_event",
         payload: event,
       });
-    }
-    if (this.localBroadcast) {
+    } else if (this.localBroadcast) {
       this.localBroadcast.postMessage(event);
     }
   }
 
-  public updateLocalProgress(progressPercent: number, wpm: number, score: number): void {
+  public updateLocalIdentity(patch: Partial<Pick<RoomPlayer, "name">>): void {
+    const nextName = patch.name?.trim();
+    if (!nextName || nextName === this.localPlayer.name) return;
+    this.localPlayer = { ...this.localPlayer, name: nextName };
+    this.playersMap.set(this.localPlayer.id, this.localPlayer);
+    this.emitPlayersList();
+
+    if (this.supabaseChannel && this.isSubscribed) {
+      this.supabaseChannel.track(this.localPlayer);
+    } else if (this.localBroadcast) {
+      this.broadcast({
+        type: "PLAYER_JOINED",
+        senderId: this.localPlayer.id,
+        payload: { player: this.localPlayer },
+      });
+    }
+  }
+
+  public updateLocalProgress(
+    progressPercent: number,
+    wpm: number,
+    score: number,
+    immediate: boolean = false
+  ): void {
     this.localPlayer = {
       ...this.localPlayer,
       progressPercent,
@@ -206,50 +278,67 @@ export class MultiplayerRoomManager {
     this.playersMap.set(this.localPlayer.id, this.localPlayer);
     this.emitPlayersList();
 
-    this.broadcast({
-      type: "PROGRESS_UPDATE",
-      senderId: this.localPlayer.id,
-      payload: {
-        playerId: this.localPlayer.id,
-        playerName: this.localPlayer.name,
-        progressPercent,
-        wpm,
-        score,
-      },
-    });
-  }
-
-  public resetAllProgressForNewStanza(): void {
-    this.playersMap.forEach((player, id) => {
-      this.playersMap.set(id, { ...player, progressPercent: 0 });
-    });
-    this.emitPlayersList();
-  }
-
-  public addSimulatedBot(botName: string = "SynthBot 9000"): RoomPlayer {
-    const bot: RoomPlayer = {
-      id: `bot-${Math.random().toString(36).slice(2, 7)}`,
-      name: botName,
-      isHost: false,
-      isBot: true,
-      progressPercent: 0,
-      wpm: 58,
-      score: 0,
-      avatarColor: "#6d3c7a",
+    const sendNow = (p: { progressPercent: number; wpm: number; score: number }) => {
+      this.lastProgressSentAt = Date.now();
+      this.broadcast({
+        type: "PROGRESS_UPDATE",
+        senderId: this.localPlayer.id,
+        payload: {
+          playerId: this.localPlayer.id,
+          playerName: this.localPlayer.name,
+          progressPercent: p.progressPercent,
+          wpm: p.wpm,
+          score: p.score,
+        },
+      });
     };
-    this.playersMap.set(bot.id, bot);
-    this.emitPlayersList();
-    return bot;
+
+    const payload = { progressPercent, wpm, score };
+    const elapsed = Date.now() - this.lastProgressSentAt;
+
+    if (immediate || elapsed >= PROGRESS_THROTTLE_MS) {
+      if (this.pendingProgressTimer) {
+        clearTimeout(this.pendingProgressTimer);
+        this.pendingProgressTimer = null;
+      }
+      this.queuedProgressPayload = null;
+      sendNow(payload);
+      return;
+    }
+
+    this.queuedProgressPayload = payload;
+    if (!this.pendingProgressTimer) {
+      this.pendingProgressTimer = setTimeout(() => {
+        this.pendingProgressTimer = null;
+        if (this.queuedProgressPayload) {
+          const queued = this.queuedProgressPayload;
+          this.queuedProgressPayload = null;
+          sendNow(queued);
+        }
+      }, PROGRESS_THROTTLE_MS - elapsed);
+    }
   }
 
-  public updateBotProgress(botId: string, progressPercent: number, wpm: number, score: number): void {
-    const bot = this.playersMap.get(botId);
-    if (!bot) return;
-    this.playersMap.set(botId, {
-      ...bot,
-      progressPercent: Math.min(100, progressPercent),
-      wpm,
-      score,
+  public resetAllScoresAndProgress(): void {
+    if (this.pendingProgressTimer) {
+      clearTimeout(this.pendingProgressTimer);
+      this.pendingProgressTimer = null;
+    }
+    this.queuedProgressPayload = null;
+
+    this.localPlayer = {
+      ...this.localPlayer,
+      progressPercent: 0,
+      wpm: 0,
+      score: 0,
+    };
+    this.playersMap.forEach((player, id) => {
+      this.playersMap.set(id, {
+        ...player,
+        progressPercent: 0,
+        wpm: 0,
+        score: 0,
+      });
     });
     this.emitPlayersList();
   }
@@ -259,8 +348,19 @@ export class MultiplayerRoomManager {
   }
 
   public disconnect(): void {
+    if (this.pendingProgressTimer) {
+      clearTimeout(this.pendingProgressTimer);
+      this.pendingProgressTimer = null;
+    }
+    this.queuedProgressPayload = null;
+    this.isSubscribed = false;
+
     if (this.supabaseChannel) {
-      this.supabaseChannel.unsubscribe();
+      if (this.supabaseClient) {
+        this.supabaseClient.removeChannel(this.supabaseChannel);
+      } else {
+        this.supabaseChannel.unsubscribe();
+      }
       this.supabaseChannel = null;
     }
     if (this.localBroadcast) {

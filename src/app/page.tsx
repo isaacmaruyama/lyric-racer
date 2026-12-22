@@ -123,7 +123,7 @@ export default function HomePage() {
                   Start a new room
                 </h2>
                 <p className="text-sm text-ink-soft leading-relaxed">
-                  Pick a song, add a bot or share the code with a friend, and kick off playback.
+                  Search a song, share the code with a friend if you&apos;d like, and kick off playback.
                 </p>
               </div>
 
@@ -178,7 +178,7 @@ export default function HomePage() {
             <span className="font-mono text-xs text-redpen font-bold">01.</span>
             <h3 className="font-serif text-base font-bold text-ink">Pick a track</h3>
             <p className="text-sm text-ink-soft leading-relaxed">
-              Use a preset or search any song with synced lyrics from LRCLIB.
+              Search any song and pick the exact version with synced lyrics from LRCLIB.
             </p>
           </div>
 

@@ -7,6 +7,7 @@ export async function GET(request: NextRequest) {
   let artistName = searchParams.get("artist") || "";
   let albumName = searchParams.get("album") || undefined;
   let durationSeconds = Number(searchParams.get("duration") || "180");
+  const explicitSpotifyUri = searchParams.get("spotifyUri") || undefined;
 
   if (!trackName || !artistName) {
     return NextResponse.json(
@@ -15,13 +16,12 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  let resolvedSpotifyUri: string | undefined;
+  let resolvedSpotifyUri: string | undefined = explicitSpotifyUri;
   let resolvedSpotifyArt: string | undefined;
 
-  // 1. If user has a Spotify token, search Spotify FIRST with market=from_token
-  // so we get a guaranteed-playable Spotify URI and exact track duration for LRCLIB matching!
+  // 1. Only auto-search Spotify if the user didn't already pick a specific version from the dropdown
   const spotifyToken = request.cookies.get("spotify_access_token")?.value;
-  if (spotifyToken) {
+  if (spotifyToken && !explicitSpotifyUri) {
     try {
       const q = encodeURIComponent(`${trackName} ${artistName}`);
       const spRes = await fetch(
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // 2. Fetch synchronized LRC lyrics matching the exact track metadata and duration
+  // 2. Fetch synchronized LRC lyrics matching the exact track metadata, album, and duration
   const payload = await fetchSyncedLyricsFromLrclib({
     trackName,
     artistName,

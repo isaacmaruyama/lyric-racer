@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { DEMO_SONG_PRESETS } from "@/lib/lyrics/lrclib";
+import type { SongSearchMatch } from "@/lib/lyrics/lrclib";
 import { useTypingStore } from "@/lib/typing/useTypingStore";
 import {
   MultiplayerRoomManager,
@@ -20,7 +20,6 @@ import { saveGameRun } from "@/lib/progress/repository";
 import { summarizeRunFromHistory } from "@/lib/progress/stats";
 import {
   ArrowLeft,
-  Bot,
   Check,
   Copy,
   Headphones,
@@ -30,6 +29,7 @@ import {
   Search,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 
 const AVATAR_COLORS = ["#c83e2b", "#24558a", "#216e43", "#b87614", "#6d3c7a", "#1f6e78"];
@@ -47,12 +47,16 @@ export default function GameRoomPage() {
     initAuth();
   }, [initAuth]);
 
+  const explicitNameParam = searchParams.get("name");
   const [localPlayerId] = useState(
     () => `p-${Math.random().toString(36).substring(2, 9)}`
   );
-  const effectiveNameParam =
-    searchParams.get("name") || (authDisplayName || "Player");
-  const [localPlayerName] = useState(effectiveNameParam);
+  const [localPlayerName, setLocalPlayerName] = useState(
+    explicitNameParam || authDisplayName || "Player"
+  );
+  const [localAvatarColor] = useState(
+    () => AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)]
+  );
   const [isHost] = useState(isHostParam);
 
   // Saved run state for signed-in users
@@ -64,12 +68,17 @@ export default function GameRoomPage() {
   const [syncMode, setSyncMode] = useState<"supabase" | "local_broadcast">("local_broadcast");
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Song selection state
-  const [selectedPresetId, setSelectedPresetId] = useState(DEMO_SONG_PRESETS[0].id);
+  // Song selection & version search dropdown state
   const [customTrackQuery, setCustomTrackQuery] = useState("");
   const [customArtistQuery, setCustomArtistQuery] = useState("");
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
-  const [lyricsSourceBadge, setLyricsSourceBadge] = useState<"lrclib" | "demo">("demo");
+  const [isSearchingSongs, setIsSearchingSongs] = useState(false);
+  const [searchResults, setSearchResults] = useState<SongSearchMatch[]>([]);
+  const [searchSource, setSearchSource] = useState<"spotify" | "lrclib" | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [lyricsSourceBadge, setLyricsSourceBadge] = useState<"lrclib" | "none" | null>(null);
+  const searchBoxRef = useRef<HTMLFormElement | null>(null);
 
   // Audio playback state (Spotify SDK + HTML5 Audio stream fallback)
   const [spotifyToken, setSpotifyToken] = useState<string | null>(null);
@@ -82,6 +91,42 @@ export default function GameRoomPage() {
   const roomManagerRef = useRef<MultiplayerRoomManager | null>(null);
   const spotifyControllerRef = useRef<SpotifyPlaybackController | null>(null);
   const html5AudioRef = useRef<HTMLAudioElement | null>(null);
+  const spotifyTokenRef = useRef<string | null>(null);
+  const spotifyDeviceReadyRef = useRef(false);
+  const isMutedRef = useRef(false);
+  const volumeRef = useRef(0.85);
+  const selectedTrackMetaRef = useRef<{
+    trackName: string;
+    artistName: string;
+    albumName?: string;
+    albumArtUrl: string;
+    spotifyUri: string;
+    durationSeconds: number;
+  } | null>(null);
+
+  useEffect(() => {
+    spotifyTokenRef.current = spotifyToken;
+  }, [spotifyToken]);
+
+  useEffect(() => {
+    spotifyDeviceReadyRef.current = spotifyDeviceReady;
+  }, [spotifyDeviceReady]);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
+
+  // If a signed-in player joined via an invite link without ?name=, update their displayed name once auth loads
+  useEffect(() => {
+    if (!explicitNameParam && authInitialized && authDisplayName) {
+      setLocalPlayerName(authDisplayName);
+      roomManagerRef.current?.updateLocalIdentity({ name: authDisplayName });
+    }
+  }, [explicitNameParam, authInitialized, authDisplayName]);
 
   const {
     phase,
@@ -93,20 +138,16 @@ export default function GameRoomPage() {
     durationMs,
     playbackTimeMs,
     stanzas,
-    activeStanzaIndex,
     score,
     averageWpm,
     history,
     loadTrack,
     startMatch,
     setPlaybackTimeMs,
-    triggerStanzaChallenge,
     updateUserInput,
     revealNextWordHint,
     giveUpCurrentLine,
     tickCountdown,
-    resolveStanza,
-    continuePlaybackAfterResolve,
     resetGame,
   } = useTypingStore();
 
@@ -134,6 +175,7 @@ export default function GameRoomPage() {
     async (opts: {
       trackName: string;
       artistName: string;
+      albumName?: string;
       albumArtUrl?: string;
       spotifyUri?: string;
       durationSeconds?: number;
@@ -147,18 +189,37 @@ export default function GameRoomPage() {
           artist: opts.artistName,
           duration: String(opts.durationSeconds || 200),
         });
+        if (opts.albumName) q.set("album", opts.albumName);
+        if (opts.spotifyUri) q.set("spotifyUri", opts.spotifyUri);
+
         const res = await fetch(`/api/lyrics?${q.toString()}`);
         const data = await res.json();
 
         if (data && data.stanzas) {
-          setLyricsSourceBadge(data.source || "lrclib");
+          if (data.stanzas.length === 0) {
+            setLyricsSourceBadge("none");
+            setSearchError("No synced lyrics found for that version. Try another match.");
+            setIsSearchOpen(true);
+            return;
+          }
+          setLyricsSourceBadge("lrclib");
+          const resolvedMeta = {
+            trackName: opts.trackName || data.trackName,
+            artistName: opts.artistName || data.artistName,
+            albumName: opts.albumName || data.albumName || undefined,
+            albumArtUrl: opts.albumArtUrl || data.albumArtUrl || "",
+            spotifyUri: opts.spotifyUri || data.spotifyUri || "",
+            durationSeconds: data.durationSeconds || opts.durationSeconds || 200,
+          };
+          selectedTrackMetaRef.current = resolvedMeta;
+
           loadTrack({
-            trackTitle: data.trackName || opts.trackName,
-            artistName: data.artistName || opts.artistName,
-            albumArtUrl: data.albumArtUrl || opts.albumArtUrl || "",
-            spotifyUri: data.spotifyUri || opts.spotifyUri || "",
+            trackTitle: resolvedMeta.trackName,
+            artistName: resolvedMeta.artistName,
+            albumArtUrl: resolvedMeta.albumArtUrl,
+            spotifyUri: resolvedMeta.spotifyUri,
             previewAudioUrl: data.previewAudioUrl || "",
-            durationMs: (data.durationSeconds || opts.durationSeconds || 200) * 1000,
+            durationMs: resolvedMeta.durationSeconds * 1000,
             stanzas: data.stanzas,
           });
 
@@ -166,13 +227,7 @@ export default function GameRoomPage() {
             roomManagerRef.current.broadcast({
               type: "TRACK_SELECTED",
               senderId: localPlayerId,
-              payload: {
-                trackName: data.trackName || opts.trackName,
-                artistName: data.artistName || opts.artistName,
-                albumArtUrl: data.albumArtUrl || opts.albumArtUrl || "",
-                spotifyUri: data.spotifyUri || opts.spotifyUri || "",
-                durationSeconds: data.durationSeconds || opts.durationSeconds || 200,
-              },
+              payload: resolvedMeta,
             });
           }
         }
@@ -185,18 +240,70 @@ export default function GameRoomPage() {
     [loadTrack, localPlayerId, pauseAllAudio]
   );
 
-  // Initialize default preset on mount
+  // Close search dropdown on outside click or Escape
   useEffect(() => {
-    const preset = DEMO_SONG_PRESETS[0];
-    fetchAndLoadTrack({
-      trackName: preset.trackName,
-      artistName: preset.artistName,
-      albumArtUrl: preset.albumArtUrl,
-      spotifyUri: preset.spotifyUri,
-      durationSeconds: preset.durationSeconds,
-      broadcastToPeers: false,
+    if (!isSearchOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setIsSearchOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsSearchOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isSearchOpen]);
+
+  const handleSearchSongs = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const track = customTrackQuery.trim();
+    const artist = customArtistQuery.trim();
+    if (!track && !artist) return;
+
+    setIsSearchingSongs(true);
+    setSearchError(null);
+    setIsSearchOpen(true);
+
+    try {
+      const q = new URLSearchParams();
+      if (track) q.set("track", track);
+      if (artist) q.set("artist", artist);
+
+      const res = await fetch(`/api/songs/search?${q.toString()}`);
+      const data = await res.json();
+
+      if (!res.ok) {
+        setSearchResults([]);
+        setSearchError(data?.error || "Search failed. Please try again.");
+      } else {
+        setSearchResults(Array.isArray(data.results) ? data.results : []);
+        setSearchSource(data.source || null);
+      }
+    } catch {
+      setSearchResults([]);
+      setSearchError("Could not reach search endpoint.");
+    } finally {
+      setIsSearchingSongs(false);
+    }
+  };
+
+  const handleSelectSearchMatch = async (match: SongSearchMatch) => {
+    setIsSearchOpen(false);
+    await fetchAndLoadTrack({
+      trackName: match.trackName,
+      artistName: match.artistName,
+      albumName: match.albumName,
+      albumArtUrl: match.albumArtUrl,
+      spotifyUri: match.spotifyUri,
+      durationSeconds: match.durationSeconds,
+      broadcastToPeers: true,
     });
-  }, [fetchAndLoadTrack]);
+  };
 
   // Check for Spotify access token cookie
   useEffect(() => {
@@ -217,17 +324,11 @@ export default function GameRoomPage() {
         },
         (positionMs, paused) => {
           if (!paused && useTypingStore.getState().phase === "playing_audio") {
-            const { shouldPauseAudio, triggeredStanzaIndex } = setPlaybackTimeMs(positionMs);
+            const { shouldPauseAudio } = setPlaybackTimeMs(positionMs);
             if (shouldPauseAudio) {
               pauseAllAudio();
-              soundEffects.playPauseChallengeAlert();
-              roomManagerRef.current?.resetAllProgressForNewStanza();
-              if (triggeredStanzaIndex !== null && isHost) {
-                roomManagerRef.current?.broadcast({
-                  type: "PAUSE_RACE",
-                  senderId: localPlayerId,
-                  payload: { stanzaIndex: triggeredStanzaIndex },
-                });
+              if (!isMutedRef.current) {
+                soundEffects.playPauseChallengeAlert();
               }
             }
           }
@@ -243,9 +344,8 @@ export default function GameRoomPage() {
     };
   }, [setPlaybackTimeMs, pauseAllAudio, isHost, localPlayerId]);
 
-  // Initialize Multiplayer Room Manager
+  // Initialize Multiplayer Room Manager (Independent Pace + Shared Start/Scoreboard)
   useEffect(() => {
-    const color = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
     const manager = new MultiplayerRoomManager({
       roomCode,
       localPlayer: {
@@ -255,42 +355,61 @@ export default function GameRoomPage() {
         progressPercent: 0,
         wpm: 0,
         score: 0,
-        avatarColor: color,
+        avatarColor: localAvatarColor,
       },
       onPlayersChange: (updatedPlayers) => {
         setPlayers(updatedPlayers);
       },
       onEvent: (event: RoomBroadcastEvent) => {
-        if (event.type === "TRACK_SELECTED") {
+        if (event.type === "REQUEST_STATE") {
+          // Host (or peer with a loaded song) shares the current track with late joiners
+          const meta = selectedTrackMetaRef.current;
+          if (meta && isHost) {
+            manager.broadcast({
+              type: "TRACK_SELECTED",
+              senderId: localPlayerId,
+              payload: meta,
+            });
+          }
+        } else if (event.type === "TRACK_SELECTED") {
           fetchAndLoadTrack({
             ...event.payload,
             broadcastToPeers: false,
           });
         } else if (event.type === "START_MATCH") {
-          roomManagerRef.current?.resetAllProgressForNewStanza();
-          startMatch();
           const st = useTypingStore.getState();
-          if (spotifyControllerRef.current && spotifyToken) {
+          if (st.stanzas.length === 0) return;
+
+          manager.resetAllScoresAndProgress();
+          pauseAllAudio();
+          startMatch();
+
+          if (spotifyControllerRef.current && spotifyTokenRef.current && spotifyDeviceReadyRef.current) {
+            setSpotifyStatusMsg("Starting Spotify Playback from 0:00...");
             spotifyControllerRef.current
               .playTrack(st.spotifyUri, 0, {
                 trackName: st.trackTitle,
                 artistName: st.artistName,
               })
               .then((res) => {
-                if (res.ok) setActiveAudioEngine("spotify");
+                if (res.ok) {
+                  setActiveAudioEngine("spotify");
+                  setSpotifyStatusMsg("Streaming via Spotify Premium SDK");
+                } else {
+                  setSpotifyStatusMsg(`Spotify Error: ${res.error}`);
+                }
               });
-          } else if (html5AudioRef.current && st.previewAudioUrl) {
+          } else if (!spotifyTokenRef.current && html5AudioRef.current && st.previewAudioUrl) {
+            html5AudioRef.current.volume = isMutedRef.current ? 0 : volumeRef.current;
             html5AudioRef.current.currentTime = 0;
             html5AudioRef.current.play().catch(() => {});
             setActiveAudioEngine("html5_preview");
+            setSpotifyStatusMsg("Playing Preview Clip (Connect Spotify for Full Song)");
           }
-        } else if (event.type === "PAUSE_RACE") {
-          roomManagerRef.current?.resetAllProgressForNewStanza();
+        } else if (event.type === "RESET_MATCH") {
           pauseAllAudio();
-          soundEffects.playPauseChallengeAlert();
-          triggerStanzaChallenge(event.payload.stanzaIndex);
-        } else if (event.type === "STANZA_RESOLVED") {
-          resolveStanza("opponent_won", event.payload.winnerName);
+          manager.resetAllScoresAndProgress();
+          resetGame();
         }
       },
     });
@@ -301,17 +420,19 @@ export default function GameRoomPage() {
 
     return () => {
       manager.disconnect();
+      roomManagerRef.current = null;
     };
   }, [
     roomCode,
     localPlayerId,
-    localPlayerName,
+    localAvatarColor,
     isHost,
     fetchAndLoadTrack,
     startMatch,
     pauseAllAudio,
-    triggerStanzaChallenge,
-    resolveStanza,
+    resetGame,
+    // Keep localPlayerName excluded intentionally — updated in-place via updateLocalIdentity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   ]);
 
   // Playback Clock Loop (runs during 'playing_audio')
@@ -329,27 +450,42 @@ export default function GameRoomPage() {
         }
       }
 
-      const { shouldPauseAudio, triggeredStanzaIndex } = setPlaybackTimeMs(nextMs);
+      const { shouldPauseAudio } = setPlaybackTimeMs(nextMs);
 
       if (shouldPauseAudio) {
         pauseAllAudio();
-        soundEffects.playPauseChallengeAlert();
-        roomManagerRef.current?.resetAllProgressForNewStanza();
-
-        if (triggeredStanzaIndex !== null && isHost) {
-          roomManagerRef.current?.broadcast({
-            type: "PAUSE_RACE",
-            senderId: localPlayerId,
-            payload: { stanzaIndex: triggeredStanzaIndex },
-          });
+        if (!isMutedRef.current) {
+          soundEffects.playPauseChallengeAlert();
         }
       }
     }, 200);
 
     return () => clearInterval(interval);
-  }, [phase, activeAudioEngine, setPlaybackTimeMs, pauseAllAudio, isHost, localPlayerId]);
+  }, [phase, activeAudioEngine, setPlaybackTimeMs, pauseAllAudio]);
 
-  // Countdown Timer Loop + Simulated AI Bot Typing (runs during 'paused_for_stanza')
+  // Helper to broadcast overall song progress (0-100%) on the shared score sheet
+  const reportOverallProgress = useCallback(
+    (wpm: number, immediate: boolean = false) => {
+      const st = useTypingStore.getState();
+      const total = st.stanzas.length;
+      const overallPercent =
+        total > 0
+          ? Math.min(
+              100,
+              Math.round(
+                ((st.resolvedStanzaIndices.length +
+                  (st.resolvedStanzaIndices.length < total ? st.progressPercent / 100 : 0)) /
+                  total) *
+                  100
+              )
+            )
+          : 0;
+      roomManagerRef.current?.updateLocalProgress(overallPercent, wpm, st.score, immediate);
+    },
+    []
+  );
+
+  // Countdown Timer Loop (runs during 'paused_for_stanza')
   useEffect(() => {
     if (phase !== "paused_for_stanza") return;
 
@@ -361,27 +497,15 @@ export default function GameRoomPage() {
 
       const { timedOut, shouldResumeAudio } = tickCountdown();
       if (timedOut) {
+        reportOverallProgress(useTypingStore.getState().averageWpm, true);
         if (shouldResumeAudio) {
           resumeActiveAudio();
         }
-        return;
       }
-
-      // Advance any AI Bot players in the room
-      const bots = players.filter((p) => p.isBot);
-      bots.forEach((bot) => {
-        const nextProgress = Math.min(96, bot.progressPercent + Math.floor(Math.random() * 9) + 5);
-        roomManagerRef.current?.updateBotProgress(
-          bot.id,
-          nextProgress,
-          52 + Math.floor(Math.random() * 14),
-          bot.score
-        );
-      });
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [phase, isMuted, tickCountdown, resumeActiveAudio, players]);
+  }, [phase, isMuted, tickCountdown, resumeActiveAudio, reportOverallProgress]);
 
   // Persist completed song runs automatically for signed-in players
   const persistCompletedRun = useCallback(async () => {
@@ -431,7 +555,7 @@ export default function GameRoomPage() {
 
   // Start Match Handler (unlocks and starts Spotify from 0:00)
   const handleStartMatch = async () => {
-    roomManagerRef.current?.resetAllProgressForNewStanza();
+    roomManagerRef.current?.resetAllScoresAndProgress();
     pauseAllAudio();
 
     let startedSpotify = false;
@@ -474,16 +598,9 @@ export default function GameRoomPage() {
   };
 
   const handleUserTyped = (input: string) => {
-    const {
-      justCompleted,
-      shouldResumeAudio,
-      completedStanzaIndex,
-      progressPercent,
-      wpm,
-    } = updateUserInput(input);
-    const updatedScore = useTypingStore.getState().score;
+    const { justCompleted, shouldResumeAudio, wpm } = updateUserInput(input);
 
-    roomManagerRef.current?.updateLocalProgress(progressPercent, wpm, updatedScore);
+    reportOverallProgress(wpm, justCompleted);
 
     if (justCompleted) {
       if (!isMuted) {
@@ -492,16 +609,6 @@ export default function GameRoomPage() {
       if (shouldResumeAudio) {
         resumeActiveAudio();
       }
-      roomManagerRef.current?.broadcast({
-        type: "STANZA_RESOLVED",
-        senderId: localPlayerId,
-        payload: {
-          stanzaIndex: completedStanzaIndex ?? activeStanzaIndex,
-          winnerId: localPlayerId,
-          winnerName: localPlayerName,
-          wpm,
-        },
-      });
     }
   };
 
@@ -516,21 +623,11 @@ export default function GameRoomPage() {
       if (activeAudioEngine === "spotify") {
         spotifyControllerRef.current?.seek(nextChallenge.pauseTriggerMs);
       }
-      const { shouldPauseAudio, triggeredStanzaIndex } = setPlaybackTimeMs(
-        nextChallenge.pauseTriggerMs
-      );
+      const { shouldPauseAudio } = setPlaybackTimeMs(nextChallenge.pauseTriggerMs);
       if (shouldPauseAudio) {
         pauseAllAudio();
         if (!isMuted) {
           soundEffects.playPauseChallengeAlert();
-        }
-        roomManagerRef.current?.resetAllProgressForNewStanza();
-        if (triggeredStanzaIndex !== null && isHost) {
-          roomManagerRef.current?.broadcast({
-            type: "PAUSE_RACE",
-            senderId: localPlayerId,
-            payload: { stanzaIndex: triggeredStanzaIndex },
-          });
         }
       }
     }
@@ -557,7 +654,7 @@ export default function GameRoomPage() {
 
   const handleCopyInvite = () => {
     if (typeof window === "undefined") return;
-    const url = `${window.location.origin}/room/${roomCode}?name=Rival&host=false`;
+    const url = `${window.location.origin}/room/${roomCode}?host=false`;
     navigator.clipboard.writeText(url);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
@@ -701,14 +798,18 @@ export default function GameRoomPage() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="font-serif text-lg sm:text-xl font-bold text-ink truncate">
-                  {trackTitle || "Pick a song"}
+                  {trackTitle || "No song selected"}
                 </h1>
-                <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider bg-paper-bg text-ink-muted border border-ink-line/30 rounded-[2px] shrink-0">
-                  {lyricsSourceBadge === "lrclib" ? "LRCLIB" : "Curated"}
-                </span>
+                {lyricsSourceBadge === "lrclib" && (
+                  <span className="px-1.5 py-[1px] font-mono text-[10px] uppercase tracking-wider bg-paper-bg text-ink-muted border border-ink-line/30 rounded-[2px] shrink-0">
+                    LRCLIB
+                  </span>
+                )}
               </div>
               <p className="text-xs text-ink-soft font-mono truncate">
-                {artistName} &middot; {stanzas.filter((s) => s.isChallenge).length} lines
+                {trackTitle
+                  ? `${artistName} · ${stanzas.filter((s) => s.isChallenge).length} lines`
+                  : "Search below to pick a song"}
               </p>
             </div>
           </div>
@@ -739,150 +840,192 @@ export default function GameRoomPage() {
         {/* LOBBY PHASE: Tracklist Sheet & Room Controls */}
         {phase === "lobby" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {/* Left 2 Columns: Songbook & LRCLIB Search */}
-            <div className="lg:col-span-2 bg-paper-sheet border border-ink-line rounded-sm shadow-paper p-5 sm:p-6 space-y-6">
+            {/* Left 2 Columns: Song Search */}
+            <div className="lg:col-span-2 bg-paper-sheet border border-ink-line rounded-sm shadow-paper p-5 sm:p-6 space-y-5">
               <div className="space-y-1 pb-3 border-b border-ink-line/15">
                 <h2 className="font-serif text-xl font-bold text-ink">
-                  Tracklist
+                  Pick a song
                 </h2>
                 <p className="text-xs text-ink-muted font-mono">
-                  Choose a song below or search any track on LRCLIB
+                  Search any track and choose the exact version from the dropdown
                 </p>
               </div>
 
-              {/* Preset Track Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {DEMO_SONG_PRESETS.map((preset) => {
-                  const isSelected =
-                    selectedPresetId === preset.id && trackTitle === preset.trackName;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPresetId(preset.id);
-                        fetchAndLoadTrack({
-                          trackName: preset.trackName,
-                          artistName: preset.artistName,
-                          albumArtUrl: preset.albumArtUrl,
-                          spotifyUri: preset.spotifyUri,
-                          durationSeconds: preset.durationSeconds,
-                          broadcastToPeers: true,
-                        });
-                      }}
-                      className={`text-left p-3 rounded-[2px] border transition flex flex-col justify-between gap-2 ${
-                        isSelected
-                          ? "bg-marker-soft border-ink-line shadow-paper-sm text-ink"
-                          : "bg-paper-bg/60 border-ink-line/35 hover:border-ink-line hover:bg-paper-sheet text-ink-soft"
-                      }`}
-                    >
-                      <div>
-                        <div className="font-serif font-bold text-sm text-ink leading-snug line-clamp-1">
-                          {preset.trackName}
-                        </div>
-                        <div className="text-xs text-ink-muted truncate">
-                          {preset.artistName}
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span className="text-ink-muted tabular-nums">
-                          {Math.floor(preset.durationSeconds / 60)}:
-                          {(preset.durationSeconds % 60).toString().padStart(2, "0")}
-                        </span>
-                        {isSelected && (
-                          <span className="text-redpen font-bold">selected</span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Custom LRCLIB Song Search */}
+              {/* Multi-version song search with paper dropdown */}
               <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!customTrackQuery.trim() || !customArtistQuery.trim()) return;
-                  fetchAndLoadTrack({
-                    trackName: customTrackQuery.trim(),
-                    artistName: customArtistQuery.trim(),
-                    durationSeconds: 210,
-                    broadcastToPeers: true,
-                  });
-                }}
-                className="pt-4 border-t border-dashed border-ink-line/25 space-y-3"
+                ref={searchBoxRef}
+                onSubmit={handleSearchSongs}
+                className="relative space-y-3"
               >
-                <label className="block font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
-                  Search another song
-                </label>
+                <div className="flex items-baseline justify-between gap-2">
+                  <label className="block font-mono text-[11px] uppercase tracking-[0.14em] text-ink-muted">
+                    Song lookup
+                  </label>
+                  {!isSearchOpen && searchResults.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSearchOpen(true)}
+                      className="font-mono text-[11px] text-bluepen hover:underline"
+                    >
+                      Show {searchResults.length} matches
+                    </button>
+                  )}
+                </div>
+
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
                     type="text"
                     placeholder="Track title"
                     value={customTrackQuery}
                     onChange={(e) => setCustomTrackQuery(e.target.value)}
+                    onFocus={() => {
+                      if (searchResults.length > 0) setIsSearchOpen(true);
+                    }}
                     className="flex-1 px-2.5 py-2 bg-transparent border-0 border-b-2 border-ink-line/35 text-sm font-serif text-ink placeholder:text-ink-faint focus:outline-none focus:border-redpen transition"
                   />
                   <input
                     type="text"
-                    placeholder="Artist"
+                    placeholder="Artist (optional)"
                     value={customArtistQuery}
                     onChange={(e) => setCustomArtistQuery(e.target.value)}
+                    onFocus={() => {
+                      if (searchResults.length > 0) setIsSearchOpen(true);
+                    }}
                     className="flex-1 px-2.5 py-2 bg-transparent border-0 border-b-2 border-ink-line/35 text-sm font-serif text-ink placeholder:text-ink-faint focus:outline-none focus:border-redpen transition"
                   />
                   <button
                     type="submit"
-                    disabled={isLoadingLyrics}
+                    disabled={
+                      isSearchingSongs ||
+                      isLoadingLyrics ||
+                      (!customTrackQuery.trim() && !customArtistQuery.trim())
+                    }
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[2px] bg-paper-bg hover:bg-paper-desk border border-ink-line font-mono text-xs font-semibold text-ink transition disabled:opacity-50"
                   >
                     <Search className="w-3.5 h-3.5" />
-                    {isLoadingLyrics ? "Loading..." : "Load"}
+                    {isSearchingSongs ? "Searching..." : isLoadingLyrics ? "Loading..." : "Search"}
                   </button>
                 </div>
+
+                {/* Dropdown list of matching versions */}
+                {isSearchOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Matching song versions"
+                    className="absolute left-0 right-0 top-full mt-2 z-40 bg-paper-sheet border border-ink-line rounded-[2px] shadow-paper overflow-hidden"
+                  >
+                    <div className="flex items-center justify-between px-3 py-1.5 bg-paper-bg border-b border-ink-line/20 font-mono text-[10px] uppercase tracking-wider text-ink-muted">
+                      <span>
+                        {isSearchingSongs
+                          ? "Looking up versions..."
+                          : `${searchResults.length} ${searchResults.length === 1 ? "match" : "matches"}${
+                              searchSource ? ` · ${searchSource}` : ""
+                            }`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsSearchOpen(false)}
+                        className="inline-flex items-center gap-1 text-ink-muted hover:text-ink transition"
+                        aria-label="Close search results"
+                      >
+                        <X className="w-3 h-3" />
+                        Close
+                      </button>
+                    </div>
+
+                    {isSearchingSongs ? (
+                      <div className="px-4 py-4 font-mono text-xs text-ink-muted">
+                        Searching for matching editions...
+                      </div>
+                    ) : searchError ? (
+                      <div className="px-4 py-3 font-mono text-xs text-redpen bg-redpen-wash">
+                        {searchError}
+                      </div>
+                    ) : searchResults.length === 0 ? (
+                      <div className="px-4 py-4 font-mono text-xs text-ink-muted">
+                        No matches found. Try shortening the title or adding the artist.
+                      </div>
+                    ) : (
+                      <ul className="max-h-72 overflow-y-auto divide-y divide-dashed divide-ink-line/20">
+                        {searchResults.map((match) => (
+                          <li key={match.id}>
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={false}
+                              onClick={() => handleSelectSearchMatch(match)}
+                              className="w-full text-left px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-marker-soft/75 transition"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                {match.albumArtUrl ? (
+                                  <img
+                                    src={match.albumArtUrl}
+                                    alt=""
+                                    className="w-9 h-9 object-cover border border-ink-line/70 rounded-[2px] shrink-0 bg-paper-desk"
+                                  />
+                                ) : (
+                                  <div className="w-9 h-9 bg-paper-desk border border-ink-line/40 rounded-[2px] flex items-center justify-center text-ink-muted shrink-0">
+                                    <Music2 className="w-4 h-4" />
+                                  </div>
+                                )}
+
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="font-serif font-bold text-sm text-ink truncate">
+                                      {match.trackName}
+                                    </span>
+                                    {match.explicit && (
+                                      <span
+                                        title="Explicit"
+                                        className="px-1 py-[0.5px] font-mono text-[9px] font-bold leading-none bg-ink text-paper-sheet rounded-[1px] shrink-0"
+                                      >
+                                        E
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-mono text-[11px] text-ink-muted truncate">
+                                    {match.artistName}
+                                    {match.albumName ? ` · ${match.albumName}` : ""}
+                                    {match.releaseYear ? ` (${match.releaseYear})` : ""}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 font-mono text-[11px] shrink-0">
+                                {match.source === "lrclib" && match.hasSyncedLyrics && (
+                                  <span className="px-1.5 py-[1px] text-[9px] uppercase tracking-wider bg-forest-wash text-forest border border-forest/35 rounded-[2px]">
+                                    synced
+                                  </span>
+                                )}
+                                {match.source === "lrclib" && !match.hasSyncedLyrics && (
+                                  <span className="px-1.5 py-[1px] text-[9px] uppercase tracking-wider bg-paper-bg text-ink-muted border border-ink-line/25 rounded-[2px]">
+                                    plain
+                                  </span>
+                                )}
+                                <span className="text-ink-soft tabular-nums w-9 text-right">
+                                  {Math.floor(match.durationSeconds / 60)}:
+                                  {(match.durationSeconds % 60).toString().padStart(2, "0")}
+                                </span>
+                              </div>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </form>
             </div>
 
             {/* Right Column: Match Slip */}
             <div className="bg-paper-sheet border border-ink-line rounded-sm shadow-paper p-5 sm:p-6 flex flex-col justify-between gap-6">
-              <div className="space-y-4">
-                <div className="pb-3 border-b border-ink-line/15 space-y-1">
-                  <h2 className="font-serif text-xl font-bold text-ink">
-                    Ready to play
-                  </h2>
-                  <p className="text-xs text-ink-soft leading-relaxed">
-                    Share the invite link or open another tab to race side by side.
-                  </p>
-                </div>
-
-                <dl className="divide-y divide-dashed divide-ink-line/20 font-mono text-xs">
-                  <div className="flex justify-between py-2">
-                    <dt className="text-ink-muted">Lyric lines</dt>
-                    <dd className="text-ink font-bold tabular-nums">{stanzas.length}</dd>
-                  </div>
-                  <div className="flex justify-between py-2 gap-3">
-                    <dt className="text-ink-muted shrink-0">Audio</dt>
-                    <dd className="text-right font-semibold text-forest truncate">
-                      {spotifyDeviceReady
-                        ? "Spotify Web Player"
-                        : previewAudioUrl
-                          ? "Preview stream"
-                          : "Loading..."}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between py-2">
-                    <dt className="text-ink-muted">Matching</dt>
-                    <dd className="text-ink font-semibold">Case-free</dd>
-                  </div>
-                </dl>
-
-                <button
-                  type="button"
-                  onClick={() => roomManagerRef.current?.addSimulatedBot()}
-                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-[2px] bg-transparent hover:bg-plum-wash text-plum border border-dashed border-plum/55 font-mono text-xs font-semibold transition"
-                >
-                  <Bot className="w-3.5 h-3.5" />
-                  + Add bot rival
-                </button>
+              <div className="space-y-1.5">
+                <h2 className="font-serif text-xl font-bold text-ink">
+                  Ready to play
+                </h2>
+                <p className="text-xs text-ink-soft leading-relaxed">
+                  Share the invite link or open another tab to race side by side.
+                </p>
               </div>
 
               <button
@@ -905,15 +1048,8 @@ export default function GameRoomPage() {
           <TypingArena
             onUserTyped={handleUserTyped}
             onHintWord={() => {
-              const {
-                justCompleted,
-                shouldResumeAudio,
-                completedStanzaIndex,
-                progressPercent,
-                wpm,
-              } = revealNextWordHint();
-              const updatedScore = useTypingStore.getState().score;
-              roomManagerRef.current?.updateLocalProgress(progressPercent, wpm, updatedScore);
+              const { justCompleted, shouldResumeAudio, wpm } = revealNextWordHint();
+              reportOverallProgress(wpm, justCompleted);
               if (justCompleted) {
                 if (!isMuted) {
                   soundEffects.playStanzaSuccessChime();
@@ -921,20 +1057,11 @@ export default function GameRoomPage() {
                 if (shouldResumeAudio) {
                   resumeActiveAudio();
                 }
-                roomManagerRef.current?.broadcast({
-                  type: "STANZA_RESOLVED",
-                  senderId: localPlayerId,
-                  payload: {
-                    stanzaIndex: completedStanzaIndex ?? activeStanzaIndex,
-                    winnerId: localPlayerId,
-                    winnerName: localPlayerName,
-                    wpm,
-                  },
-                });
               }
             }}
             onGiveUpLine={() => {
               const { shouldResumeAudio } = giveUpCurrentLine();
+              reportOverallProgress(useTypingStore.getState().averageWpm, true);
               if (shouldResumeAudio) {
                 resumeActiveAudio();
               }
@@ -1040,7 +1167,12 @@ export default function GameRoomPage() {
                 type="button"
                 onClick={() => {
                   pauseAllAudio();
+                  roomManagerRef.current?.resetAllScoresAndProgress();
                   resetGame();
+                  roomManagerRef.current?.broadcast({
+                    type: "RESET_MATCH",
+                    senderId: localPlayerId,
+                  });
                 }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-[2px] bg-ink hover:bg-redpen text-paper-sheet font-mono font-semibold text-sm border border-ink-line shadow-paper-sm transition"
               >

@@ -26,83 +26,19 @@ export interface TrackLyricsPayload {
   source: "lrclib" | "demo";
 }
 
-export interface DemoSongPreset {
+export interface SongSearchMatch {
   id: string;
-  spotifyUri: string;
   trackName: string;
   artistName: string;
-  albumName: string;
-  albumArtUrl: string;
+  albumName?: string;
   durationSeconds: number;
-  syncedLrc: string;
+  albumArtUrl?: string;
+  spotifyUri?: string;
+  releaseYear?: string;
+  explicit?: boolean;
+  source: "spotify" | "lrclib";
+  hasSyncedLyrics?: boolean;
 }
-
-/**
- * Curated fallback & instant-play tracks with synchronized LRC timestamps.
- * Note: For instant excitement, the first lines start within a few seconds of playback.
- */
-export const DEMO_SONG_PRESETS: DemoSongPreset[] = [
-  {
-    id: "rick-astley-never-gonna-give-you-up",
-    spotifyUri: "spotify:track:4PTG3Z6ehGkBFwjybzWkR8",
-    trackName: "Never Gonna Give You Up",
-    artistName: "Rick Astley",
-    albumName: "Whenever You Need Somebody",
-    albumArtUrl: "https://i.scdn.co/image/ab67616d0000b2735755e164993798e0c9ef7d7a",
-    durationSeconds: 213,
-    syncedLrc: `[00:18.80] We're no strangers to love
-[00:22.60] You know the rules and so do I
-[00:27.00] A full commitment's what I'm thinking of
-[00:31.10] You wouldn't get this from any other guy
-[00:35.10] I just wanna tell you how I'm feeling
-[00:40.20] Gotta make you understand
-[00:43.20] Never gonna give you up
-[00:45.30] Never gonna let you down
-[00:47.40] Never gonna run around and desert you
-[00:51.60] Never gonna make you cry
-[00:53.70] Never gonna say goodbye
-[00:55.80] Never gonna tell a lie and hurt you`,
-  },
-  {
-    id: "queen-bohemian-rhapsody",
-    spotifyUri: "spotify:track:7tFiyTwD0nx5a1eklYtX2J",
-    trackName: "Bohemian Rhapsody",
-    artistName: "Queen",
-    albumName: "A Night at the Opera",
-    albumArtUrl: "https://i.scdn.co/image/ab67616d0000b273e319baafd16e84f0408af2a0",
-    durationSeconds: 354,
-    syncedLrc: `[00:04.50] Is this the real life? Is this just fantasy?
-[00:08.50] Caught in a landslide, no escape from reality
-[00:15.10] Open your eyes, look up to the skies and see
-[00:24.10] I'm just a poor boy, I need no sympathy
-[00:30.40] Because I'm easy come, easy go, little high, little low
-[00:37.90] Any way the wind blows doesn't really matter to me, to me
-[00:55.20] Mama, just killed a man
-[01:01.20] Put a gun against his head, pulled my trigger, now he's dead
-[01:08.50] Mama, life had just begun
-[01:15.10] But now I've gone and thrown it all away`,
-  },
-  {
-    id: "the-weeknd-blinding-lights",
-    spotifyUri: "spotify:track:0VjIjW4GlUZAMYd2vXMi3b",
-    trackName: "Blinding Lights",
-    artistName: "The Weeknd",
-    albumName: "After Hours",
-    albumArtUrl: "https://i.scdn.co/image/ab67616d0000b2738863bc11d2aa12b54f5aeb36",
-    durationSeconds: 200,
-    syncedLrc: `[00:27.20] I've been tryna call
-[00:30.00] I've been on my own for long enough
-[00:32.80] Maybe you can show me how to love, maybe
-[00:38.50] I'm going through withdrawals
-[00:41.30] You don't even have to do too much
-[00:44.10] You can turn me on with just a touch, baby
-[00:49.80] I look around and Sin City's cold and empty
-[00:55.30] No one's around to judge me
-[00:58.20] I can't see clearly when you're gone
-[01:01.10] I said, ooh, I'm blinded by the lights
-[01:06.70] No, I can't sleep until I feel your touch`,
-  },
-];
 
 const LRCLIB_BASE_URL = "https://lrclib.net/api";
 
@@ -131,6 +67,90 @@ async function fetchItunesAudioPreview(
     };
   } catch {
     return {};
+  }
+}
+
+/**
+ * Deduplicates near-identical LRCLIB entries while keeping distinct versions (album/duration/artist),
+ * prioritizing entries with synced LRC lyrics.
+ */
+export function dedupeAndRankLrclibMatches(
+  items: LrclibResponse[],
+  limit: number = 10
+): SongSearchMatch[] {
+  const sorted = [...items]
+    .filter((item) => !item.instrumental && item.trackName && item.artistName)
+    .sort((a, b) => Number(Boolean(b.syncedLyrics)) - Number(Boolean(a.syncedLyrics)));
+
+  const seen = new Set<string>();
+  const matches: SongSearchMatch[] = [];
+
+  for (const item of sorted) {
+    const durationSec = Math.round(item.duration || 0);
+    // Bucket duration to nearest 2s to collapse identical copies while preserving live/radio/extended edits
+    const durationBucket = Math.round(durationSec / 2);
+    const key = [
+      item.trackName.trim().toLowerCase(),
+      item.artistName.trim().toLowerCase(),
+      (item.albumName || "").trim().toLowerCase(),
+      durationBucket,
+    ].join("::");
+
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    matches.push({
+      id: `lrclib-${item.id}`,
+      trackName: item.trackName,
+      artistName: item.artistName,
+      albumName: item.albumName || undefined,
+      durationSeconds: durationSec || 180,
+      source: "lrclib",
+      hasSyncedLyrics: Boolean(item.syncedLyrics),
+    });
+
+    if (matches.length >= limit) break;
+  }
+
+  return matches;
+}
+
+/**
+ * Searches LRCLIB for possible song versions matching track title and/or artist.
+ */
+export async function searchLrclibMatches(params: {
+  trackName?: string;
+  artistName?: string;
+  limit?: number;
+}): Promise<SongSearchMatch[]> {
+  const trackName = (params.trackName || "").trim();
+  const artistName = (params.artistName || "").trim();
+  const limit = params.limit ?? 10;
+
+  if (!trackName && !artistName) return [];
+
+  const query = new URLSearchParams();
+  if (trackName && artistName) {
+    query.set("track_name", trackName);
+    query.set("artist_name", artistName);
+  } else {
+    query.set("q", trackName || artistName);
+  }
+
+  try {
+    const res = await fetch(`${LRCLIB_BASE_URL}/search?${query.toString()}`, {
+      headers: {
+        "User-Agent": "lyrquick/1.0 (https://github.com/lyrquick)",
+      },
+      next: { revalidate: 300 },
+    });
+
+    if (!res.ok) return [];
+    const results = (await res.json()) as LrclibResponse[];
+    return dedupeAndRankLrclibMatches(results, limit);
+  } catch (err) {
+    console.warn("LRCLIB search error:", err);
+    return [];
   }
 }
 
@@ -195,7 +215,21 @@ export async function fetchSyncedLyricsFromLrclib(params: {
 
     if (queryRes.ok) {
       const results = (await queryRes.json()) as LrclibResponse[];
-      const bestSynced = results.find((item) => Boolean(item.syncedLyrics));
+      const syncedResults = results.filter((item) => Boolean(item.syncedLyrics));
+      const albumLower = (albumName || "").trim().toLowerCase();
+
+      // Prefer matching album and closest duration when the user chose a specific version
+      syncedResults.sort((a, b) => {
+        const aAlbumMatch = albumLower && (a.albumName || "").trim().toLowerCase() === albumLower ? 0 : 1;
+        const bAlbumMatch = albumLower && (b.albumName || "").trim().toLowerCase() === albumLower ? 0 : 1;
+        if (aAlbumMatch !== bAlbumMatch) return aAlbumMatch - bAlbumMatch;
+        return (
+          Math.abs((a.duration || durationSeconds) - durationSeconds) -
+          Math.abs((b.duration || durationSeconds) - durationSeconds)
+        );
+      });
+
+      const bestSynced = syncedResults[0];
       if (bestSynced && bestSynced.syncedLyrics) {
         const itunes = await itunesPromise;
         const lines = parseLrcLyrics(bestSynced.syncedLyrics);
@@ -218,32 +252,21 @@ export async function fetchSyncedLyricsFromLrclib(params: {
       }
     }
   } catch (err) {
-    console.warn("LRCLIB fetch error, checking preset fallback:", err);
+    console.warn("LRCLIB fetch error:", err);
   }
 
-  // 3. Check if track matches one of our built-in presets or fall back to default demo
-  const matchedPreset =
-    DEMO_SONG_PRESETS.find(
-      (p) =>
-        p.trackName.toLowerCase().includes(trackName.toLowerCase()) ||
-        trackName.toLowerCase().includes(p.trackName.toLowerCase())
-    ) || DEMO_SONG_PRESETS[0];
-
+  // No synced lyrics found for this track version
   const itunes = await itunesPromise;
-  const lines = parseLrcLyrics(matchedPreset.syncedLrc);
-  const stanzas = groupLinesIntoStanzas(lines, matchedPreset.durationSeconds * 1000);
-
   return {
-    trackName: matchedPreset.trackName,
-    artistName: matchedPreset.artistName,
-    albumName: matchedPreset.albumName,
-    albumArtUrl: matchedPreset.albumArtUrl || itunes.artworkUrl,
-    spotifyUri: matchedPreset.spotifyUri,
+    trackName,
+    artistName,
+    albumName,
+    albumArtUrl: itunes.artworkUrl,
     previewAudioUrl: itunes.previewUrl,
-    durationSeconds: matchedPreset.durationSeconds,
-    syncedLrc: matchedPreset.syncedLrc,
-    lines,
-    stanzas,
-    source: "demo",
+    durationSeconds,
+    syncedLrc: "",
+    lines: [],
+    stanzas: [],
+    source: "lrclib",
   };
 }
