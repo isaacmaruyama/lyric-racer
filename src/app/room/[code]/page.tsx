@@ -441,7 +441,6 @@ export default function GameRoomPage() {
         lastTickSecRef.current = null;
 
         const current = useTypingStore.getState();
-        startMatch();
 
         if (!spotifyControllerRef.current || !spotifyDeviceReadyRef.current) {
           const msg = "Connect Spotify Premium to play audio.";
@@ -460,6 +459,7 @@ export default function GameRoomPage() {
           setActiveAudioEngine("spotify");
           setAudioError(null);
           setSpotifyStatusMsg("Playing on Spotify");
+          startMatch();
         } else {
           const errText = `Spotify error: ${res.error}`;
           setAudioError(errText);
@@ -593,33 +593,32 @@ export default function GameRoomPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ]);
 
-  // Playback Clock Loop (runs during 'playing_audio')
+  // Playback Clock Loop — strictly driven by Spotify's real playback position (no blind drift!)
   useEffect(() => {
     if (phase !== "playing_audio") return;
+    if (!spotifyControllerRef.current) return;
 
+    let stopped = false;
     const interval = setInterval(async () => {
-      let nextMs = useTypingStore.getState().playbackTimeMs + 200;
+      if (stopped || !spotifyControllerRef.current) return;
+      const spState = await spotifyControllerRef.current.getPlaybackState();
+      // Do NOT advance the lyric clock while Spotify is buffering, paused, or still starting
+      if (!spState || spState.paused || spState.loading) return;
 
-      // Sync tightly with real Spotify SDK position if Spotify is active
-      if (activeAudioEngine === "spotify" && spotifyControllerRef.current) {
-        const spPos = await spotifyControllerRef.current.getPositionMs();
-        if (typeof spPos === "number" && spPos > 0) {
-          nextMs = spPos;
-        }
-      }
-
-      const { shouldPauseAudio } = setPlaybackTimeMs(nextMs);
-
+      const { shouldPauseAudio } = setPlaybackTimeMs(spState.positionMs);
       if (shouldPauseAudio) {
         pauseAllAudio();
         if (!isMutedRef.current) {
           soundEffects.playPauseChallengeAlert();
         }
       }
-    }, 200);
+    }, 60);
 
-    return () => clearInterval(interval);
-  }, [phase, activeAudioEngine, setPlaybackTimeMs, pauseAllAudio]);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+    };
+  }, [phase, setPlaybackTimeMs, pauseAllAudio]);
 
   // Helper to broadcast overall song progress (0-100%) on the shared score sheet
   const reportOverallProgress = useCallback(

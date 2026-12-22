@@ -297,14 +297,28 @@ export class SpotifyPlaybackController {
     }
   }
 
-  public async getPositionMs(): Promise<number | null> {
+  public async getPlaybackState(): Promise<{
+    positionMs: number;
+    paused: boolean;
+    loading: boolean;
+  } | null> {
     if (!this.player) return null;
     try {
       const state = await this.player.getCurrentState();
-      return state ? state.position : null;
+      if (!state) return null;
+      return {
+        positionMs: typeof state.position === "number" ? state.position : 0,
+        paused: Boolean(state.paused),
+        loading: Boolean(state.loading),
+      };
     } catch {
       return null;
     }
+  }
+
+  public async getPositionMs(): Promise<number | null> {
+    const state = await this.getPlaybackState();
+    return state ? state.positionMs : null;
   }
 
   public disconnect(): void {
